@@ -1,0 +1,39 @@
+{
+  "name": "codex-chatgpt-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local MCP bridge for persistent Codex app-server threads",
+  "bin": {
+    "codex-chatgpt-bridge": "dist/src/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/src/index.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke": "node scripts/mcp-smoke.mjs",
+    "tunnel:install": "./scripts/install-tunnel-client.sh",
+    "tunnel:init": "./scripts/tunnel-client.sh init",
+    "tunnel:doctor": "./scripts/tunnel-client.sh doctor",
+    "tunnel:run": "./scripts/tunnel-client.sh run",
+    "tunnel:status": "./scripts/tunnel-client.sh status",
+    "tunnel:restart": "./scripts/tunnel-client.sh restart",
+    "tunnel:simulate-failure": "./scripts/tunnel-client.sh simulate-failure"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.17.5",
+    "@vscode/ripgrep": "^1.18.0",
+    "bash-parser": "^0.5.0",
+    "sharp": "^0.35.4",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@playwright/mcp": "0.0.79",
+    "@types/node": "^24.3.0",
+    "tsx": "^4.20.3",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "codex": {
+      "command": "node",
+      "args": ["--import", "tsx", "src/index.ts"]
+    },
+    "playwright": {
+      "command": "node",
+      "args": ["node_modules/@playwright/mcp/cli.js", "--image-responses", "allow"]
+    },
+    "utility": {
+      "command": "node",
+      "args": ["--import", "tsx", "src/utility/index.ts"]
+    }
+  }
+}

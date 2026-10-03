@@ -1,0 +1,33 @@
+{
+  "commands": [
+    "cat",
+    "cd",
+    "cut",
+    "date",
+    "df",
+    "diff",
+    "du",
+    "echo",
+    "file",
+    "find",
+    "git",
+    "go",
+    "grep",
+    "head",
+    "ls",
+    "npm",
+    "printf",
+    "pwd",
+    "rg",
+    "sed",
+    "sort",
+    "stat",
+    "tail",
+    "true",
+    "false",
+    "uniq",
+    "wc",
+    "which",
+    "whoami"
+  ]
+}
