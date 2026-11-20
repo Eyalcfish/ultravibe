@@ -6,6 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { readImage, type ImageResult } from "../images/reader.js";
 import { errorDetails, logEvent } from "../logging/logger.js";
+import { DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS, instructionHub } from "../coordination/instructions.js";
 import { editFile, grepSearch, readNumberedLines, resolveWorkspacePath, runShellCommand, workspaceRoot, writeEntireFile } from "./workspace.js";
 
 type ToolArgs = Record<string, unknown>;
@@ -100,6 +101,56 @@ export function createUtilityServer(): McpServer {
     inputSchema: {},
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, () => runTool("health", {}, async () => JSON.stringify({ ok: true, service: "ultravibe-agent", workspaceRoot })));
+
+  // --- Inter-agent instructions -------------------------------------------
+  // Two (or more) chats attached to this same server can coordinate: one parks
+  // in wait_for_instructions, another finds it with read_IDs and wakes it with
+  // send_instruction. The wait is a parked Promise (no thread, no polling).
+  const agentIdSchema = {
+    id: z.string().min(1).optional().describe("Agent ID to identify this chat, e.g. 'worker-a' (any stable name)"),
+    ID: z.string().min(1).optional(),
+  };
+
+  server.registerTool("wait_for_instructions", {
+    title: "Wait for an instruction from another agent",
+    description: "Park here until another chat sends you an instruction with send_instruction (or the timeout elapses). Use a stable id for yourself (e.g. 'worker-a'); a coordinating chat finds waiting agents with read_IDs. Returns JSON: {status:'received', instruction, from} | {status:'timeout'} (call again to keep waiting) | {status:'aborted'}. Keep timeout_seconds at or below ~50 so chat clients do not time the call out first.",
+    inputSchema: { ...agentIdSchema, timeout_seconds: z.number().int().min(1).max(MAX_WAIT_SECONDS).optional().describe(`How long to wait before returning {status:'timeout'} (default ${DEFAULT_WAIT_SECONDS}s)`) },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  }, (raw, extra) => {
+    const id = pickString(raw, ["id", "ID"]);
+    const seconds = typeof raw.timeout_seconds === "number" ? raw.timeout_seconds : DEFAULT_WAIT_SECONDS;
+    return runTool("wait_for_instructions", { id, seconds }, async () => {
+      if (!id) throw new Error("id parameter is required");
+      return JSON.stringify(await instructionHub.waitFor(id, seconds, extra?.signal));
+    });
+  });
+
+  server.registerTool("read_IDs", {
+    title: "List agents waiting for instructions",
+    description: "List agent IDs seen on this server recently (most recent first) with whether each is currently parked in wait_for_instructions and how many instructions are queued for it. Use this to discover which chat to send work to.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  }, () => runTool("read_IDs", {}, async () => JSON.stringify({ agents: instructionHub.list() })));
+
+  server.registerTool("send_instruction", {
+    title: "Send an instruction to another agent",
+    description: "Deliver an instruction to the agent with the given id. If that agent is parked in wait_for_instructions it wakes immediately (delivered:'waiting'); otherwise the instruction is queued and returned by its next wait (delivered:'queued').",
+    inputSchema: {
+      ...agentIdSchema,
+      instruction: z.string().min(1).describe("The instruction/request text to deliver"),
+      from: z.string().optional().describe("Optional label for the sending chat (defaults to 'anonymous')"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, (raw) => {
+    const id = pickString(raw, ["id", "ID"]);
+    return runTool("send_instruction", { id }, async () => {
+      if (!id) throw new Error("id parameter is required");
+      const instruction = typeof raw.instruction === "string" ? raw.instruction : "";
+      if (!instruction) throw new Error("instruction parameter is required");
+      const from = typeof raw.from === "string" && raw.from ? raw.from : "anonymous";
+      return JSON.stringify(instructionHub.send(id, instruction, from));
+    });
+  });
 
   return server;
 }

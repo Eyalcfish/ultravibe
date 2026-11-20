@@ -114,7 +114,8 @@ export type McpErrorCode =
   | "read_range_invalid"
   | "edit_not_unique"
   | "edit_not_found"
-  | "grep_failed";
+  | "grep_failed"
+  | "instruction_queue_full";
 
 export class BridgeError extends Error {
   constructor(
