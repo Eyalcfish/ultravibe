@@ -6,7 +6,6 @@ import { errorDetails, logEvent } from "../logging/logger.js";
 type JsonObject = Record<string, any>;
 type Pending = { resolve: (value: any) => void; reject: (error: unknown) => void };
 const MAX_STDERR_CHARS = 64 * 1024;
-const CONTROL_PLANE_ENVIRONMENT_KEYS = ["CONTROL_PLANE_API_KEY", "CONTROL_PLANE_TUNNEL_ID"] as const;
 
 export type AppServerClientOptions = {
   command?: string;
@@ -77,7 +76,6 @@ export class AppServerClient {
       logEvent("INFO", "codex_app_server.start", { command: this.options.command, args: this.options.args });
       try {
         const env = { ...process.env, ...this.options.env };
-        for (const key of CONTROL_PLANE_ENVIRONMENT_KEYS) delete env[key];
         child = spawnProcess(this.options.command, this.options.args, { env });
       } catch (error) {
         logEvent("ERROR", "codex_app_server.spawn_failed", errorDetails(error));

@@ -6,6 +6,16 @@ export type LogDetails = Record<string, unknown>;
 
 const logPath = process.env.CODEX_BRIDGE_LOG ?? join(process.cwd(), ".bridge", "logs", "codex-bridge.log");
 
+// EPIPE and similar stdio failures surface asynchronously as "error" events on
+// the streams (after the write call returns), so a try/catch around write()
+// cannot catch them. Without a listener they become uncaughtExceptions and
+// would terminate the MCP server - logging must never do that.
+for (const stream of [process.stdout, process.stderr]) {
+  stream?.on?.("error", () => {
+    // Swallow broken-pipe/stdio errors silently.
+  });
+}
+
 export function getLogPath(): string {
   return logPath;
 }

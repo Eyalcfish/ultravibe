@@ -109,7 +109,12 @@ export type McpErrorCode =
   | "command_failed"
   | "command_timeout"
   | "command_output_limit"
-  | "command_allowlist_error";
+  | "command_allowlist_error"
+  | "path_required"
+  | "read_range_invalid"
+  | "edit_not_unique"
+  | "edit_not_found"
+  | "grep_failed";
 
 export class BridgeError extends Error {
   constructor(

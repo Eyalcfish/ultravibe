@@ -19,6 +19,10 @@ type CodexModel = {
 
 export async function createMcpServer(client: AppServerClient, registry: BridgeRegistry): Promise<McpServer> {
   const catalog = await loadCatalog(client);
+  return createMcpServerFromCatalog(client, registry, catalog);
+}
+
+export function createMcpServerFromCatalog(client: AppServerClient, registry: BridgeRegistry, catalog: CodexModel[]): McpServer {
   const modelIds = catalog.map((model) => model.id) as [string, ...string[]];
   const efforts = [...new Set(catalog.flatMap((model) => model.supportedReasoningEfforts))].sort() as [string, ...string[]];
   const modelSchema = z.enum(modelIds).describe(`Exact installed Codex model identifier. Supported: ${modelIds.join(", ")}.`);
@@ -135,7 +139,7 @@ function validateCatalog(catalog: CodexModel[], model?: string, effort?: string)
   }
 }
 
-async function loadCatalog(client: AppServerClient): Promise<CodexModel[]> {
+export async function loadCatalog(client: AppServerClient): Promise<CodexModel[]> {
   const response = await client.request<any>("model/list", { includeHidden: false });
   const values = Array.isArray(response?.data) ? response.data : [];
   const catalog: CodexModel[] = values.flatMap((candidate: any) => {

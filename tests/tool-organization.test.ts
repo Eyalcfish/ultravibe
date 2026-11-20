@@ -58,7 +58,7 @@ describe("MCP tool organization and Codex catalog schemas", () => {
     const codexTools = (await codex.listTools()).tools;
     const codexNames = codexTools.map((tool) => tool.name);
 
-    expect(utilityNames).toEqual(expect.arrayContaining(["run_command", "search", "read_file", "write_file", "read_image", "health"]));
+    expect(utilityNames).toEqual(expect.arrayContaining(["read_file", "write_file", "edit_file", "grep_search", "run_command", "read_image", "health"]));
     expect(codexNames).not.toContain("run_command");
     expect(codexNames).not.toContain("search");
     expect(codexNames).toEqual(expect.arrayContaining(["create_chat", "find_chats", "get_chat", "get_deep_chat", "send_message"]));
