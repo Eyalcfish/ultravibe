@@ -38,6 +38,16 @@ describe("instruction hub", () => {
     await waiting;
   });
 
+  it("reports progress immediately and while parked", async () => {
+    const hub = new InstructionHub();
+    const ticks: number[] = [];
+    const waiting = hub.waitFor("worker-g", 30, undefined, (elapsed) => ticks.push(elapsed));
+    // The first tick is emitted synchronously when the wait starts.
+    expect(ticks).toEqual([0]);
+    hub.send("worker-g", "go", "coordinator");
+    await waiting;
+  });
+
   it("aborts when the client disconnects", async () => {
     const hub = new InstructionHub();
     const controller = new AbortController();

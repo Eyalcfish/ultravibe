@@ -113,15 +113,33 @@ export function createUtilityServer(): McpServer {
 
   server.registerTool("wait_for_instructions", {
     title: "Wait for an instruction from another agent",
-    description: "Park here until another chat sends you an instruction with send_instruction (or the timeout elapses). Use a stable id for yourself (e.g. 'worker-a'); a coordinating chat finds waiting agents with read_IDs. Returns JSON: {status:'received', instruction, from} | {status:'timeout'} (call again to keep waiting) | {status:'aborted'}. Keep timeout_seconds at or below ~50 so chat clients do not time the call out first.",
+    description: "Park here until another chat sends you an instruction with send_instruction (or the timeout elapses). Use a stable id for yourself (e.g. 'worker-a'); a coordinating chat finds waiting agents with read_IDs. Returns JSON: {status:'received', instruction, from} | {status:'timeout'} (call again to keep waiting) | {status:'aborted'}. If the client supplies a progress token, MCP progress notifications are emitted immediately and every 30s while parked; they do NOT end the call. Keep timeout_seconds at or below ~50 so chat clients do not time the call out first.",
     inputSchema: { ...agentIdSchema, timeout_seconds: z.number().int().min(1).max(MAX_WAIT_SECONDS).optional().describe(`How long to wait before returning {status:'timeout'} (default ${DEFAULT_WAIT_SECONDS}s)`) },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, (raw, extra) => {
     const id = pickString(raw, ["id", "ID"]);
     const seconds = typeof raw.timeout_seconds === "number" ? raw.timeout_seconds : DEFAULT_WAIT_SECONDS;
+    const progressToken = extra?._meta?.progressToken;
+    const onProgress = progressToken === undefined || !extra
+      ? undefined
+      : (elapsedSeconds: number, totalSeconds: number): void => {
+        // MCP progress notification: mid-flight keep-alive on the open tool
+        // call. It does not complete the call - the result still follows.
+        void extra.sendNotification({
+          method: "notifications/progress",
+          params: {
+            progressToken,
+            progress: elapsedSeconds,
+            total: totalSeconds,
+            message: `${id}: still waiting for instructions (${elapsedSeconds}/${totalSeconds}s)`,
+          },
+        }).catch(() => {
+          // The client may have gone away mid-wait; the abort signal handles it.
+        });
+      };
     return runTool("wait_for_instructions", { id, seconds }, async () => {
       if (!id) throw new Error("id parameter is required");
-      return JSON.stringify(await instructionHub.waitFor(id, seconds, extra?.signal));
+      return JSON.stringify(await instructionHub.waitFor(id, seconds, extra?.signal, onProgress));
     });
   });
 

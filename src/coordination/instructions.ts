@@ -11,6 +11,9 @@ import { logEvent } from "../logging/logger.js";
 
 export const DEFAULT_WAIT_SECONDS = 45;
 export const MAX_WAIT_SECONDS = 600;
+// MCP progress notifications while parked: every 30 seconds (plus one
+// immediately) so the client can show that the wait is alive.
+const PROGRESS_INTERVAL_MS = 30_000;
 const RECENT_ACTIVITY_MS = 10 * 60 * 1000;
 const MAX_QUEUED_PER_ID = 50;
 const MAX_INSTRUCTION_CHARS = 64_000;
@@ -56,8 +59,10 @@ export class InstructionHub {
   }
 
   // Parks until a matching instruction arrives, the timeout elapses, or the
-  // client disconnects (AbortSignal from the MCP request).
-  waitFor(id: string, seconds: number, signal?: AbortSignal): Promise<WaitOutcome> {
+  // client disconnects (AbortSignal from the MCP request). onProgress is
+  // invoked immediately and then every 30s so the client can keep-alive the
+  // call with MCP progress notifications.
+  waitFor(id: string, seconds: number, signal?: AbortSignal, onProgress?: (elapsedSeconds: number, totalSeconds: number) => void): Promise<WaitOutcome> {
     const slot = this.slot(id);
     const queued = slot.queue.shift();
     if (queued) return Promise.resolve(received(queued));
@@ -67,10 +72,20 @@ export class InstructionHub {
     return new Promise<WaitOutcome>((resolve) => {
       let settled = false;
       let timer: NodeJS.Timeout | undefined;
+      let progressTimer: NodeJS.Timeout | undefined;
+      const startedAt = Date.now();
+      const report = (): void => {
+        try {
+          onProgress?.(Math.floor((Date.now() - startedAt) / 1000), boundedSeconds);
+        } catch {
+          // Progress reporting is best-effort; never break the wait.
+        }
+      };
       const settle = (outcome: WaitOutcome): void => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (progressTimer) clearInterval(progressTimer);
         signal?.removeEventListener("abort", onAbort);
         const list = this.waiters.get(id);
         if (list) {
@@ -83,11 +98,13 @@ export class InstructionHub {
       const onAbort = (): void => settle({ status: "aborted" });
       const waiter: Waiter = { resolve: (instruction) => settle(received(instruction)) };
       timer = setTimeout(() => settle({ status: "timeout", seconds: boundedSeconds }), boundedSeconds * 1000);
+      progressTimer = setInterval(report, PROGRESS_INTERVAL_MS);
       const list = this.waiters.get(id) ?? [];
       list.push(waiter);
       this.waiters.set(id, list);
       signal?.addEventListener("abort", onAbort, { once: true });
       logEvent("INFO", "instructions.wait", { id, seconds: boundedSeconds, waiting: list.length });
+      report();
     });
   }
 

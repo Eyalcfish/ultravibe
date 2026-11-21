@@ -39,14 +39,20 @@ async function connectClient(name) {
     const match = /data: (.*)/.exec(text);
     return match ? JSON.parse(match[1]) : JSON.parse(text);
   };
+  const callAll = async (body) => {
+    const response = await fetch(`${base}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${tokens.access_token}` }, body: JSON.stringify(body) });
+    const text = await response.text();
+    const messages = [...text.matchAll(/data: (.*)/g)].map((match) => JSON.parse(match[1]));
+    return messages.length > 0 ? messages : [JSON.parse(text)];
+  };
   await call({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name, version: "1.0" } } });
-  return { call };
+  return { call, callAll };
 }
 
 const worker = await connectClient("selftest-worker");
 const coordinator = await connectClient("selftest-coordinator");
 
-const waitPromise = worker.call({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "wait_for_instructions", arguments: { id: "selftest-worker", timeout_seconds: 30 } } });
+const waitPromise = worker.callAll({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "wait_for_instructions", arguments: { id: "selftest-worker", timeout_seconds: 30 }, _meta: { progressToken: "selftest-progress-1" } } });
 await new Promise((resolve) => setTimeout(resolve, 1500));
 
 const listing = await coordinator.call({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_IDs", arguments: {} } });
@@ -55,5 +61,8 @@ console.log("read_IDs:", listing.result.content[0].text);
 const sent = await coordinator.call({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "send_instruction", arguments: { id: "selftest-worker", instruction: "inspect the phone photos", from: "selftest-coordinator" } } });
 console.log("send_instruction:", sent.result.content[0].text);
 
-const waited = await waitPromise;
-console.log("wait_for_instructions:", waited.result.content[0].text);
+const events = await waitPromise;
+const progress = events.filter((event) => event.method === "notifications/progress");
+const final = events.find((event) => event.id === 2);
+console.log("progress notifications:", progress.length, progress.map((event) => event.params?.message));
+console.log("wait_for_instructions:", final.result.content[0].text);
