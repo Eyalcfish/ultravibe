@@ -62,3 +62,13 @@ npm test          # Run the test suite
 ```
 
 Keep credentials, browser state, and runtime logs private. Do not run `utility_write_file` or `utility_run_command` against directories you do not intend to modify or inspect.
+
+## Inter-agent instructions
+
+Two (or more) chats attached to the same server can coordinate:
+
+- `wait_for_instructions(id, timeout_seconds?)` - parks until another chat sends an instruction (JSON result: `status: received | timeout | aborted`; call again after a timeout to keep waiting).
+- `read_IDs()` - lists agents seen recently with `waiting` + `pendingInstructions` flags.
+- `send_instruction(id, instruction, from?)` - wakes a parked agent (`delivered: waiting`) or queues the text for its next wait (`delivered: queued`).
+
+Example: chat A calls `wait_for_instructions('worker-a')`, chat B calls `read_IDs()` then `send_instruction('worker-a', 'inspect the phone photos')`. The wait is a parked Promise in the Node event loop - no thread and no polling. Keep `timeout_seconds` at or below ~50 so chat clients do not time the call out first. E2E check: `node scripts/messaging-selftest.mjs <base-url>`.
