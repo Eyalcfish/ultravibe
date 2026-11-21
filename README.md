@@ -67,8 +67,8 @@ Keep credentials, browser state, and runtime logs private. Do not run `utility_w
 
 Two (or more) chats attached to the same server can coordinate:
 
-- `wait_for_instructions(id, timeout_seconds?)` - parks until another chat sends an instruction (JSON result: `status: received | timeout | aborted`; call again after a timeout to keep waiting).
-- `read_IDs()` - lists agents seen recently with `waiting` + `pendingInstructions` flags.
-- `send_instruction(id, instruction, from?)` - wakes a parked agent (`delivered: waiting`) or queues the text for its next wait (`delivered: queued`).
+- `wait_for_instructions(id, timeout_seconds?)` - parks until another chat sends an instruction (JSON result: `status: received | timeout | aborted | killed`; call again after a timeout to keep waiting). A `received` result carries `next_action: wait_for_instructions` and the instruction text is suffixed with a reminder to re-wait on the same id after finishing.
+- `read_IDs()` - lists agents seen recently with their `state`: `waiting` (parked), `thinking` (working on a received instruction) or `idle`, plus `pendingInstructions`.
+- `send_instruction(id, instruction, from?, kill?)` - wakes a parked agent (`delivered: waiting`) or queues the text for its next wait (`delivered: queued`). `kill: true` stops the agent immediately: a parked wait returns `{status: 'killed'}`, queued instructions are dropped and the id is freed (`delivered: killed`).
 
-Example: chat A calls `wait_for_instructions('worker-a')`, chat B calls `read_IDs()` then `send_instruction('worker-a', 'inspect the phone photos')`. The wait is a parked Promise in the Node event loop - no thread and no polling. Keep `timeout_seconds` at or below ~50 so chat clients do not time the call out first. E2E check: `node scripts/messaging-selftest.mjs <base-url>`.
+Example: chat A calls `wait_for_instructions('worker-a')`, chat B calls `read_IDs()` then `send_instruction('worker-a', 'inspect the phone photos')`. A keeps looping on the same id after each task; when chat B is done it calls `send_instruction('worker-a', kill: true)`. The wait is a parked Promise in the Node event loop - no thread and no polling. Keep `timeout_seconds` at or below ~50 so chat clients do not time the call out first. E2E check: `node scripts/messaging-selftest.mjs <base-url>`.

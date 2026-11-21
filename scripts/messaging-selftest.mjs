@@ -66,3 +66,19 @@ const progress = events.filter((event) => event.method === "notifications/progre
 const final = events.find((event) => event.id === 2);
 console.log("progress notifications:", progress.length, progress.map((event) => event.params?.message));
 console.log("wait_for_instructions:", final.result.content[0].text);
+
+// The subagent should now be 'thinking'; then it re-waits and the coordinator
+// kills it, which frees the id.
+const afterWork = await coordinator.call({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "read_IDs", arguments: {} } });
+console.log("read_IDs after work:", afterWork.result.content[0].text);
+
+const waitAgain = worker.callAll({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "wait_for_instructions", arguments: { id: "selftest-worker", timeout_seconds: 30 } } });
+await new Promise((resolve) => setTimeout(resolve, 1500));
+const killed = await coordinator.call({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "send_instruction", arguments: { id: "selftest-worker", kill: true, from: "selftest-coordinator" } } });
+console.log("send_instruction kill:", killed.result.content[0].text);
+const killedEvents = await waitAgain;
+const killedFinal = killedEvents.find((event) => event.id === 6);
+console.log("wait after kill:", killedFinal.result.content[0].text);
+const afterKill = await coordinator.call({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "read_IDs", arguments: {} } });
+console.log("read_IDs after kill:", afterKill.result.content[0].text);
+

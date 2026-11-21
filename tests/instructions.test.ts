@@ -8,7 +8,31 @@ describe("instruction hub", () => {
     const delivery = hub.send("worker-a", "inspect the phone photos", "coordinator");
     expect(delivery.delivered).toBe("waiting");
     const outcome = await waiting;
-    expect(outcome).toMatchObject({ status: "received", from: "coordinator", instruction: "inspect the phone photos" });
+    expect(outcome).toMatchObject({ status: "received", from: "coordinator", next_action: "wait_for_instructions" });
+    expect(outcome.status === "received" ? outcome.instruction : "").toContain("inspect the phone photos");
+  });
+
+  it("tells the subagent to re-wait on the same id after the task", async () => {
+    const hub = new InstructionHub();
+    const waiting = hub.waitFor("worker-loop", 30);
+    hub.send("worker-loop", "do one thing", "coordinator");
+    const outcome = await waiting;
+    expect(outcome.status).toBe("received");
+    if (outcome.status !== "received") return;
+    expect(outcome.instruction).toContain('call wait_for_instructions again with id "worker-loop"');
+  });
+
+  it("marks the agent as thinking while it works and waiting again afterwards", async () => {
+    const hub = new InstructionHub();
+    const first = hub.waitFor("worker-t", 30);
+    hub.send("worker-t", "work", "coordinator");
+    await first;
+    expect(hub.list().find((agent) => agent.id === "worker-t")?.state).toBe("thinking");
+
+    const second = hub.waitFor("worker-t", 30);
+    expect(hub.list().find((agent) => agent.id === "worker-t")?.state).toBe("waiting");
+    hub.send("worker-t", "done", "coordinator");
+    await second;
   });
 
   it("queues instructions sent while nobody is waiting", async () => {
@@ -16,7 +40,30 @@ describe("instruction hub", () => {
     const delivery = hub.send("worker-b", "run the pipeline", "coordinator");
     expect(delivery).toEqual({ delivered: "queued", queued: 1 });
     const outcome = await hub.waitFor("worker-b", 5);
-    expect(outcome).toMatchObject({ status: "received", instruction: "run the pipeline" });
+    expect(outcome.status === "received" ? outcome.instruction : "").toContain("run the pipeline");
+    // Instruction picked up from the queue: the agent is working on it.
+    expect(hub.list().find((agent) => agent.id === "worker-b")?.state).toBe("thinking");
+  });
+
+  it("kills a parked agent, drops queued work and frees the id", async () => {
+    const hub = new InstructionHub();
+    hub.send("worker-k", "queued task", "coordinator");
+    const waiting = hub.waitFor("worker-k", 30);
+    // The queued task was consumed by the wait; park again for the kill.
+    await waiting;
+    const parked = hub.waitFor("worker-k", 30);
+    const result = hub.send("worker-k", "", "coordinator", { kill: true });
+    expect(result).toEqual({ delivered: "killed", queued: 0 });
+    expect(await parked).toMatchObject({ status: "killed" });
+    expect(hub.list().map((agent) => agent.id)).not.toContain("worker-k");
+  });
+
+  it("frees an idle id even when nobody is parked", () => {
+    const hub = new InstructionHub();
+    hub.send("worker-idle", "queued task", "coordinator");
+    expect(hub.list().map((agent) => agent.id)).toContain("worker-idle");
+    expect(hub.send("worker-idle", "", "coordinator", { kill: true })).toEqual({ delivered: "killed", queued: 0 });
+    expect(hub.list().map((agent) => agent.id)).not.toContain("worker-idle");
   });
 
   it("times out when nothing arrives", async () => {
@@ -29,10 +76,10 @@ describe("instruction hub", () => {
     const hub = new InstructionHub();
     const waiting = hub.waitFor("worker-d", 30);
     hub.send("worker-e", "queued task", "coordinator");
-    const agents = hub.list().map((agent) => ({ id: agent.id, waiting: agent.waiting, pending: agent.pendingInstructions }));
+    const agents = hub.list().map((agent) => ({ id: agent.id, state: agent.state, pending: agent.pendingInstructions }));
     expect(agents).toEqual(expect.arrayContaining([
-      { id: "worker-d", waiting: true, pending: 0 },
-      { id: "worker-e", waiting: false, pending: 1 },
+      { id: "worker-d", state: "waiting", pending: 0 },
+      { id: "worker-e", state: "idle", pending: 1 },
     ]));
     hub.send("worker-d", "done", "coordinator");
     await waiting;

@@ -22,24 +22,39 @@ const MAX_TRACKED_IDS = 500;
 export type DeliveredInstruction = { from: string; instruction: string; sentAt: number };
 
 export type WaitOutcome =
-  | { status: "received"; from: string; instruction: string; sentAt: string }
+  | { status: "received"; from: string; instruction: string; sentAt: string; next_action: "wait_for_instructions" }
   | { status: "timeout"; seconds: number }
-  | { status: "aborted" };
+  | { status: "aborted" }
+  | { status: "killed"; message: string };
+
+// waiting  = parked in wait_for_instructions
+// thinking = received an instruction and is working on it
+// idle     = seen recently, not parked and not working
+export type AgentState = "waiting" | "thinking" | "idle";
 
 export type AgentListing = {
   id: string;
+  state: AgentState;
   waiting: boolean;
   pendingInstructions: number;
   lastActivity: string;
 };
 
-type Waiter = { resolve(instruction: DeliveredInstruction): void };
+export type SendOptions = { kill?: boolean };
+
+export type SendOutcome = {
+  delivered: "waiting" | "queued" | "killed";
+  queued: number;
+};
+
+type Waiter = { resolve(outcome: WaitOutcome): void };
 
 type AgentSlot = {
   id: string;
   createdAt: number;
   lastActivity: number;
   queue: DeliveredInstruction[];
+  thinkingSince?: number;
 };
 
 export class InstructionHub {
@@ -58,14 +73,21 @@ export class InstructionHub {
     return slot;
   }
 
-  // Parks until a matching instruction arrives, the timeout elapses, or the
-  // client disconnects (AbortSignal from the MCP request). onProgress is
-  // invoked immediately and then every 30s so the client can keep-alive the
-  // call with MCP progress notifications.
+  // Parks until a matching instruction arrives, the timeout elapses, the
+  // coordinator kills the agent, or the client disconnects (AbortSignal from
+  // the MCP request). onProgress is invoked immediately and then every 30s so
+  // the client can keep-alive the call with MCP progress notifications.
   waitFor(id: string, seconds: number, signal?: AbortSignal, onProgress?: (elapsedSeconds: number, totalSeconds: number) => void): Promise<WaitOutcome> {
     const slot = this.slot(id);
+    slot.thinkingSince = undefined;
     const queued = slot.queue.shift();
-    if (queued) return Promise.resolve(received(queued));
+    if (queued) {
+      // Picked up an instruction that was sent while nobody was parked: it is
+      // now working on it, so the id shows as thinking until it waits again.
+      slot.thinkingSince = Date.now();
+      slot.lastActivity = Date.now();
+      return Promise.resolve(received(queued));
+    }
     if (signal?.aborted) return Promise.resolve({ status: "aborted" } as WaitOutcome);
 
     const boundedSeconds = Math.min(Math.max(Math.round(seconds), 1), MAX_WAIT_SECONDS);
@@ -96,7 +118,7 @@ export class InstructionHub {
         resolve(outcome);
       };
       const onAbort = (): void => settle({ status: "aborted" });
-      const waiter: Waiter = { resolve: (instruction) => settle(received(instruction)) };
+      const waiter: Waiter = { resolve: (outcome) => settle(outcome) };
       timer = setTimeout(() => settle({ status: "timeout", seconds: boundedSeconds }), boundedSeconds * 1000);
       progressTimer = setInterval(report, PROGRESS_INTERVAL_MS);
       const list = this.waiters.get(id) ?? [];
@@ -109,16 +131,23 @@ export class InstructionHub {
   }
 
   // Wakes a parked agent immediately, or queues the instruction for its next
-  // wait_for_instructions call.
-  send(id: string, instruction: string, from: string): { delivered: "waiting" | "queued"; queued: number } {
+  // wait_for_instructions call. With kill:true the agent is stopped right away
+  // (parked waiters resolve with {status:'killed'}) and its ID is freed.
+  send(id: string, instruction: string, from: string, options: SendOptions = {}): SendOutcome {
+    if (options.kill === true) return this.kill(id, from);
+
     const slot = this.slot(id);
-    const text = instruction.slice(0, MAX_INSTRUCTION_CHARS);
+    // Tell the subagent to come back for more work on the same ID once it has
+    // finished this instruction; the coordination keeps going until killed.
+    const text = continueDirective(instruction.slice(0, MAX_INSTRUCTION_CHARS), id);
     const list = this.waiters.get(id);
     if (list && list.length > 0) {
       const waiter = list.shift()!;
       if (list.length === 0) this.waiters.delete(id);
+      slot.thinkingSince = Date.now();
+      slot.lastActivity = Date.now();
       logEvent("INFO", "instructions.deliver", { id, from, mode: "waiting" });
-      waiter.resolve({ from, instruction: text, sentAt: Date.now() });
+      waiter.resolve(received({ from, instruction: text, sentAt: Date.now() }));
       return { delivered: "waiting", queued: 0 };
     }
     if (slot.queue.length >= MAX_QUEUED_PER_ID) {
@@ -129,6 +158,20 @@ export class InstructionHub {
     return { delivered: "queued", queued: slot.queue.length };
   }
 
+  // Stops the agent: any parked waiter returns {status:'killed'}, queued
+  // instructions are dropped, and the ID is forgotten (freed for reuse).
+  private kill(id: string, from: string): SendOutcome {
+    const waiters = this.waiters.get(id) ?? [];
+    this.waiters.delete(id);
+    const slot = this.slots.get(id);
+    this.slots.delete(id);
+    for (const waiter of waiters) {
+      waiter.resolve({ status: "killed", message: `Stop immediately: agent "${id}" was killed by ${from}. Do not continue this task.` });
+    }
+    logEvent("INFO", "instructions.kill", { id, from, waiters: waiters.length, dropped: slot?.queue.length ?? 0 });
+    return { delivered: "killed", queued: 0 };
+  }
+
   // Every agent seen in the last few minutes, most recent first.
   list(): AgentListing[] {
     this.prune();
@@ -136,12 +179,18 @@ export class InstructionHub {
     return [...this.slots.values()]
       .filter((slot) => now - slot.lastActivity <= RECENT_ACTIVITY_MS || (this.waiters.get(slot.id)?.length ?? 0) > 0)
       .sort((a, b) => b.lastActivity - a.lastActivity)
-      .map((slot) => ({
-        id: slot.id,
-        waiting: (this.waiters.get(slot.id)?.length ?? 0) > 0,
-        pendingInstructions: slot.queue.length,
-        lastActivity: new Date(slot.lastActivity).toISOString(),
-      }));
+      .map((slot) => {
+        const waiting = (this.waiters.get(slot.id)?.length ?? 0) > 0;
+        const thinking = !waiting && slot.thinkingSince !== undefined && now - slot.thinkingSince < RECENT_ACTIVITY_MS;
+        const state: AgentState = waiting ? "waiting" : thinking ? "thinking" : "idle";
+        return {
+          id: slot.id,
+          state,
+          waiting,
+          pendingInstructions: slot.queue.length,
+          lastActivity: new Date(slot.lastActivity).toISOString(),
+        };
+      });
   }
 
   private prune(): void {
@@ -161,7 +210,14 @@ function received(instruction: DeliveredInstruction): WaitOutcome {
     from: instruction.from,
     instruction: instruction.instruction,
     sentAt: new Date(instruction.sentAt).toISOString(),
+    next_action: "wait_for_instructions",
   };
+}
+
+// Appended to every non-kill instruction so the subagent loops instead of
+// stopping: finish the task, then park on the same ID again.
+function continueDirective(instruction: string, id: string): string {
+  return `${instruction}\n\n---\n[UltraVibe] When this task is finished, call wait_for_instructions again with id "${id}" to receive your next instruction. Keep doing that until a kill instruction stops you.`;
 }
 
 // One hub per server process: every MCP client connected to this server sees
