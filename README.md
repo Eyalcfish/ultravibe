@@ -23,7 +23,7 @@ MCP_HOST=127.0.0.1
 MCP_PORT=3000
 ```
 
-Generate a secret with `node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"` and keep it private. In secret-URL mode this token is part of the MCP URL, so treat the full URL like a password: anyone holding it can use the tools. For the OAuth consent flow instead, set `MCP_AUTH_PASSWORD` (and leave `MCP_URL_TOKEN` unset).
+Generate a secret with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` and keep it private. In secret-URL mode this token is part of the MCP URL, so treat the full URL like a password: anyone holding it can use the tools. For the OAuth consent flow instead, set `MCP_AUTH_PASSWORD` (and leave `MCP_URL_TOKEN` unset).
 
 Then run:
 
@@ -33,6 +33,8 @@ npm run public
 ```
 
 The command starts a free localhost.run HTTPS tunnel and the MCP server. It prints the MCP URL — in secret-URL mode `https://<hash>.app.lhr.life/mcp/<token>`, in OAuth mode `https://<hash>.app.lhr.life/mcp`. Connect Gemini Spark using that URL under **Settings & help → Connected Apps → Custom apps for Spark**. In OAuth mode, enter `MCP_AUTH_PASSWORD` on the authorization page when it opens. Keep the terminal open while using the endpoint; press `Ctrl+C` to stop the server and tunnel. The free hostname changes when the tunnel restarts. localhost.run provides HTTPS and forwards requests through its SSH tunnel ([service documentation](https://localhost.run/docs/)).
+
+For a permanent hostname, use a Cloudflare Tunnel: create a remotely managed tunnel whose only ingress rule sends your hostname to `http://127.0.0.1:<MCP_PORT>` (catch-all `http_status:404`), add a proxied CNAME to `<tunnel-id>.cfargotunnel.com`, install `cloudflared`, and set `CLOUDFLARE_TUNNEL_TOKEN` and `MCP_PUBLIC_URL` in `.env.local`. `npm run public` then runs `cloudflared` instead of the Tailscale Funnel or localhost.run, and the MCP URL is `<MCP_PUBLIC_URL>/mcp` (`<MCP_PUBLIC_URL>/mcp/<token>` in secret-URL mode).
 
 In OAuth mode, discovery, protected-resource metadata, registration, authorization, token, and revocation endpoints are exposed on the tunnel origin, and the server only accepts MCP requests with a valid OAuth bearer token. Registered clients and issued tokens are held in memory for the life of the server; after a restart, reconnect the MCP client to authorize again.
 
