@@ -11,7 +11,10 @@ const cloudflareToken = process.env.CLOUDFLARE_TUNNEL_TOKEN;
 const serverEnvironment = { ...process.env };
 delete serverEnvironment.CLOUDFLARE_TUNNEL_TOKEN;
 
-const tailscaleBinary = cloudflareToken ? null : findTailscaleBinary();
+// MCP_TUNNEL picks the tunnel; unset keeps auto-detection (cloudflared token, then Tailscale, then localhost.run).
+const tunnelModes = ["cloudflared", "tailscale", "localhost.run"];
+const tailscaleBinary = findTailscaleBinary();
+const tunnelMode = process.env.MCP_TUNNEL || (cloudflareToken ? "cloudflared" : tailscaleBinary ? "tailscale" : "localhost.run");
 
 let tunnel;
 let server;
@@ -22,14 +25,18 @@ try {
     throw new Error(`An UltraVibe MCP server is already listening on port ${serverPort}. Stop its public launcher before starting another.`);
   }
 
+  if (!tunnelModes.includes(tunnelMode)) throw new Error(`MCP_TUNNEL must be one of ${tunnelModes.join(", ")} (got "${tunnelMode}").`);
+
   let tunnelHost;
-  if (cloudflareToken) {
+  if (tunnelMode === "cloudflared") {
     // Cloudflare Tunnel mode: hostname and routing live in the tunnel's remote config,
     // so the public origin is fixed and comes from MCP_PUBLIC_URL.
+    if (!cloudflareToken) throw new Error("MCP_TUNNEL=cloudflared needs CLOUDFLARE_TUNNEL_TOKEN set.");
     if (!process.env.MCP_PUBLIC_URL) throw new Error("CLOUDFLARE_TUNNEL_TOKEN needs MCP_PUBLIC_URL set to the tunnel's public hostname.");
     tunnelHost = new URL(process.env.MCP_PUBLIC_URL).host;
     await startCloudflared();
-  } else if (tailscaleBinary) {
+  } else if (tunnelMode === "tailscale") {
+    if (!tailscaleBinary) throw new Error("MCP_TUNNEL=tailscale but the tailscale CLI was not found.");
     // Tailscale Funnel mode: the public hostname is permanent, so the MCP URL
     // (and the OAuth issuer) is identical on every launch - clients keep working.
     tunnelHost = await startFunnel(tailscaleBinary);
@@ -57,7 +64,7 @@ try {
     await delay(3000);
     if (stopping) break;
     try {
-      if (cloudflareToken) {
+      if (tunnelMode === "cloudflared") {
         // Same hostname after reconnect, so the server and client URL stay as they are.
         await startCloudflared();
         process.stdout.write("Cloudflare Tunnel reconnected.\n");
