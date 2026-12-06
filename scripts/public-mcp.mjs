@@ -1,15 +1,20 @@
 import { spawn } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
+process.loadEnvFile(".env.local");
 const serverPort = Number(process.env.MCP_PORT ?? "3000");
-const localEnvironment = readFileSync(".env.local", "utf8");
-const urlToken = localEnvironment.match(/^MCP_URL_TOKEN=(.*)$/m)?.[1]?.trim().replace(/^['"]|['"]$/g, "");
+const urlToken = process.env.MCP_URL_TOKEN;
 const tokenMode = Boolean(urlToken);
+const cloudflareToken = process.env.CLOUDFLARE_TUNNEL_TOKEN;
 const serverEnvironment = { ...process.env };
+delete serverEnvironment.CLOUDFLARE_TUNNEL_TOKEN;
 
+// MCP_TUNNEL picks the tunnel; unset keeps auto-detection (cloudflared token, then Tailscale, then localhost.run).
+const tunnelModes = ["cloudflared", "tailscale", "localhost.run"];
 const tailscaleBinary = findTailscaleBinary();
+const tunnelMode = process.env.MCP_TUNNEL || (cloudflareToken ? "cloudflared" : tailscaleBinary ? "tailscale" : "localhost.run");
 
 let tunnel;
 let server;
@@ -20,8 +25,18 @@ try {
     throw new Error(`An UltraVibe MCP server is already listening on port ${serverPort}. Stop its public launcher before starting another.`);
   }
 
+  if (!tunnelModes.includes(tunnelMode)) throw new Error(`MCP_TUNNEL must be one of ${tunnelModes.join(", ")} (got "${tunnelMode}").`);
+
   let tunnelHost;
-  if (tailscaleBinary) {
+  if (tunnelMode === "cloudflared") {
+    // Cloudflare Tunnel mode: hostname and routing live in the tunnel's remote config,
+    // so the public origin is fixed and comes from MCP_PUBLIC_URL.
+    if (!cloudflareToken) throw new Error("MCP_TUNNEL=cloudflared needs CLOUDFLARE_TUNNEL_TOKEN set.");
+    if (!process.env.MCP_PUBLIC_URL) throw new Error("CLOUDFLARE_TUNNEL_TOKEN needs MCP_PUBLIC_URL set to the tunnel's public hostname.");
+    tunnelHost = new URL(process.env.MCP_PUBLIC_URL).host;
+    await startCloudflared();
+  } else if (tunnelMode === "tailscale") {
+    if (!tailscaleBinary) throw new Error("MCP_TUNNEL=tailscale but the tailscale CLI was not found.");
     // Tailscale Funnel mode: the public hostname is permanent, so the MCP URL
     // (and the OAuth issuer) is identical on every launch - clients keep working.
     tunnelHost = await startFunnel(tailscaleBinary);
@@ -49,6 +64,12 @@ try {
     await delay(3000);
     if (stopping) break;
     try {
+      if (tunnelMode === "cloudflared") {
+        // Same hostname after reconnect, so the server and client URL stay as they are.
+        await startCloudflared();
+        process.stdout.write("Cloudflare Tunnel reconnected.\n");
+        continue;
+      }
       tunnelHost = await startTunnel();
       if (!tokenMode) {
         // OAuth mode advertises the origin, so the server must restart with the new host.
@@ -87,7 +108,11 @@ async function startFunnel(tailscale) {
     throw new Error("Tailscale is installed but not connected. Open the Tailscale menu and log in, then run the launcher again.");
   });
 
-  const funnelResult = await runCapture(tailscale, ["funnel", "--bg", String(serverPort)], 60_000);
+  // With Funnel disabled, tailscale prints an enable link and then blocks until it is clicked.
+  // Not 443: a Funnel on 443 takes every HTTPS connection to this machine's Tailscale IP,
+  // which breaks the reverse proxy for all other hostnames. Funnel allows 443, 8443 and 10000.
+  const funnelPort = Number(process.env.MCP_FUNNEL_PORT ?? "8443");
+  const funnelResult = await runCapture(tailscale, ["funnel", "--bg", `--https=${funnelPort}`, String(serverPort)], 60_000, /login\.tailscale\.com\/f\/funnel\S*\s/);
   const combined = `${funnelResult.stdout}${funnelResult.stderr}`;
   const enableMatch = /https:\/\/login\.tailscale\.com\/f\/funnel\S*/.exec(combined);
   if (enableMatch) {
@@ -103,19 +128,27 @@ async function startFunnel(tailscale) {
   if (!hostMatch) {
     throw new Error(`The Tailscale Funnel did not report a public hostname: ${`${status.stdout}${status.stderr}`.trim().slice(0, 400)}`);
   }
-  process.stdout.write(`Tailscale Funnel is serving https://${hostMatch[1]}\n`);
-  return hostMatch[1];
+  const host = funnelPort === 443 ? hostMatch[1] : `${hostMatch[1]}:${funnelPort}`;
+  process.stdout.write(`Tailscale Funnel is serving https://${host}\n`);
+  return host;
 }
 
-function runCapture(command, args, timeoutMs) {
+function runCapture(command, args, timeoutMs, stopWhen) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    const check = () => {
+      if (!stopWhen?.test(stdout + stderr)) return;
+      clearTimeout(timer);
+      child.removeAllListeners("exit");
+      child.kill();
+      resolve({ status: null, stdout, stderr });
+    };
+    child.stdout.on("data", (chunk) => { stdout += chunk; check(); });
+    child.stderr.on("data", (chunk) => { stderr += chunk; check(); });
     const timer = setTimeout(() => {
       child.removeAllListeners("exit");
       child.kill();
@@ -136,7 +169,8 @@ function spawnServer() {
   // stdin is a pipe held open by this launcher: when the launcher dies for any
   // reason, the server sees stdin close and shuts down instead of becoming an
   // orphan that keeps port 3000 busy.
-  server = spawn(process.execPath, ["--env-file=.env.local", "dist/src/index.js"], { stdio: ["pipe", "inherit", "inherit"], env: serverEnvironment });
+  // No --env-file: serverEnvironment already holds .env.local, minus the tunnel token.
+  server = spawn(process.execPath, ["dist/src/index.js"], { stdio: ["pipe", "inherit", "inherit"], env: serverEnvironment });
   server.once("error", (error) => fail(`Could not start MCP server: ${error.message}`));
   server.once("exit", (code) => {
     if (!stopping) fail(`MCP server exited${code === null ? "" : ` with code ${code}`}`);
@@ -160,6 +194,36 @@ async function startTunnel() {
   return await waitForTunnelHost(tunnel);
 }
 
+// Run the connector for a remotely managed tunnel; resolves once Cloudflare registers a connection.
+function startCloudflared() {
+  // Token via env, not argv, so it does not show up in process listings.
+  tunnel = spawn("cloudflared", ["tunnel", "--no-autoupdate", "run"], {
+    stdio: ["ignore", "inherit", "pipe"],
+    env: { ...process.env, TUNNEL_TOKEN: cloudflareToken },
+  });
+  return new Promise((resolve, reject) => {
+    let output = "";
+    const timeout = setTimeout(() => reject(new Error("cloudflared did not register a tunnel connection within 60 seconds.")), 60_000);
+    tunnel.stderr.setEncoding("utf8");
+    tunnel.stderr.on("data", (chunk) => {
+      process.stderr.write(chunk);
+      output = (output + chunk).slice(-16_000);
+      if (/Registered tunnel connection/.test(output)) {
+        clearTimeout(timeout);
+        resolve();
+      }
+    });
+    tunnel.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(new Error(`Could not start cloudflared: ${error.message}. Install it (e.g. brew install cloudflared) and retry.`));
+    });
+    tunnel.once("exit", (code) => {
+      clearTimeout(timeout);
+      reject(new Error(`cloudflared exited before connecting${code === null ? "" : ` with code ${code}`}`));
+    });
+  });
+}
+
 function printUrl(host) {
   const mcpPath = tokenMode ? `/mcp/${urlToken}` : "/mcp";
   process.stdout.write(`\nMCP URL: https://${host}${mcpPath}\n`);
@@ -172,6 +236,8 @@ function printUrl(host) {
 }
 
 function onceExit(child) {
+  // The child may already have exited (e.g. cloudflared died while the server was starting).
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => child.once("exit", () => resolve()));
 }
 
