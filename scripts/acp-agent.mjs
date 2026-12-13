@@ -113,6 +113,7 @@ async function prompt({ sessionId, prompt: blocks }) {
       // Only a parked agent: a stopped chat would leave the turn queued forever.
       worker = agents.find((agent) => agent.state === "waiting")?.id;
     }
+    if (abort.signal.aborted) return { stopReason: "cancelled" };
     if (!worker) {
       say(sessionId, "agent_message_chunk", "No UltraVibe agent is waiting. In the agent's chat, call wait_for_instructions with an id such as gemini-1, then send this again.");
       return { stopReason: "end_turn" };
