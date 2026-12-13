@@ -65,12 +65,49 @@ function session(sessionId, cwd) {
 }
 
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-const say = (sessionId, sessionUpdate, text) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate, content: { type: "text", text } } } });
+const update = (sessionId, body) => send({ method: "session/update", params: { sessionId, update: body } });
+const say = (sessionId, sessionUpdate, text) => update(sessionId, { sessionUpdate, content: { type: "text", text } });
+
+const KINDS = { run_command: "execute", read_file: "read", read_image: "read", write_file: "edit", edit_file: "edit", grep_search: "search" };
+function toolTitle({ tool, input = {} }) {
+  if (tool === "run_command") return String(input.command);
+  const target = input.path ?? (input.pattern === undefined ? input.thread ?? input.project : `${input.pattern} in ${input.dir}`);
+  return target === undefined ? tool : `${tool} ${target}`;
+}
+
+// Mirrors the worker's tool calls (from read_activity) into the T3 thread as ACP tool calls.
+async function relayActivity(sessionId) {
+  let seen = (await callTool("read_activity", { after: Number.MAX_SAFE_INTEGER })).last;
+  const started = new Set();
+  let chain = Promise.resolve();
+  const pull = async () => {
+    const { events } = await callTool("read_activity", { after: seen });
+    for (const event of events) {
+      seen = event.seq;
+      const toolCallId = `ultravibe-${event.call}`;
+      if (event.status === "started") {
+        started.add(toolCallId);
+        const locations = typeof event.input?.path === "string" ? [{ path: event.input.path }] : undefined;
+        update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: toolTitle(event), kind: KINDS[event.tool] ?? "other", status: "in_progress", rawInput: event.input, locations });
+      } else if (started.delete(toolCallId)) {
+        const content = event.output ? [{ type: "content", content: { type: "text", text: event.output } }] : undefined;
+        update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: event.status, content });
+      }
+    }
+  };
+  const flush = () => (chain = chain.then(pull).catch(() => {}));
+  const timer = setInterval(flush, 1000);
+  return async () => {
+    clearInterval(timer);
+    await flush();
+  };
+}
 
 async function prompt({ sessionId, prompt: blocks }) {
   const current = session(sessionId);
   const abort = new AbortController();
   current.abort = abort;
+  let stopRelay;
   try {
     let worker = current.model;
     if (worker === "auto") {
@@ -85,16 +122,14 @@ async function prompt({ sessionId, prompt: blocks }) {
     const text = blocks.map(blockText).filter(Boolean).join("\n\n");
     const instruction = current.cwd ? `Working directory: ${current.cwd}\n\n${text}` : text;
     // shortcut: a reply that arrives after a cancel is returned by this session's next turn; tag replies per turn if that bites.
+    stopRelay = await relayActivity(sessionId);
     await callTool("send_instruction", { id: worker, from: me, instruction });
     say(sessionId, "agent_thought_chunk", `Sent to UltraVibe agent ${worker}; waiting for its reply.`);
     for (;;) {
       const outcome = await callTool("wait_for_instructions", { id: me, timeout_seconds: WAIT_SECONDS }, abort.signal);
-      if (outcome.status === "received") {
-        say(sessionId, "agent_message_chunk", outcome.instruction);
-        return { stopReason: "end_turn" };
-      }
-      if (outcome.status === "killed") {
-        say(sessionId, "agent_message_chunk", outcome.message);
+      if (outcome.status === "received" || outcome.status === "killed") {
+        await stopRelay();
+        say(sessionId, "agent_message_chunk", outcome.instruction ?? outcome.message);
         return { stopReason: "end_turn" };
       }
       if (abort.signal.aborted || outcome.status === "aborted") return { stopReason: "cancelled" };
@@ -103,6 +138,7 @@ async function prompt({ sessionId, prompt: blocks }) {
     if (abort.signal.aborted) return { stopReason: "cancelled" };
     throw error;
   } finally {
+    await stopRelay?.();
     if (current.abort === abort) current.abort = undefined;
   }
 }

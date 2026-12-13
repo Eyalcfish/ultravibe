@@ -45,9 +45,18 @@ try {
   assert.equal(task.status, "received");
   assert.match(task.instruction, /say pong/);
   assert.match(task.instruction, /reply: true/);
+  await worker.callTool({ name: "run_command", arguments: { command: "echo acp-activity-check" } });
   await tool("send_instruction", { id: task.from, instruction: "pong", reply: true, from: workerId });
   assert.deepEqual((await turn).result, { stopReason: "end_turn" });
   assert.equal(lastMessage(), "pong");
+
+  // The worker's command shows as a finished tool call, before the reply.
+  const call = updates.find((update) => update.sessionUpdate === "tool_call" && update.title === "echo acp-activity-check");
+  assert.equal(call?.kind, "execute");
+  const done = updates.find((update) => update.sessionUpdate === "tool_call_update" && update.toolCallId === call.toolCallId);
+  assert.equal(done?.status, "completed");
+  assert.match(done.content[0].content.text, /acp-activity-check/);
+  assert.ok(updates.indexOf(done) < updates.findLastIndex((update) => update.sessionUpdate === "agent_message_chunk"), "tool call relayed before the reply");
 
   // Cancel ends a turn whose worker never answers.
   const cancelled = request("session/prompt", { sessionId: created.sessionId, prompt: [{ type: "text", text: "never answered" }] });

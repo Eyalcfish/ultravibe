@@ -144,6 +144,14 @@ export function createUtilityServer(): McpServer {
     });
   });
 
+  server.registerTool("read_activity", {
+    title: "Read recent tool activity",
+    description: "List recent tool calls made through this server by any agent (commands run, files read or edited, searches, T3 thread calls), oldest first: {events:[{seq, call, at, tool, status:'started'|'completed'|'failed', input?, output?}], last}. A call has a 'started' event and then a 'completed' or 'failed' one with the same call number and its output, truncated. Pass after = the last seq you saw to get only newer events.",
+    inputSchema: { after: z.number().int().min(0).optional().describe("Only return events with a seq greater than this (default 0)") },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  // Not wrapped in runTool: watchers poll this every second and would flood the log.
+  }, (raw) => ({ content: [{ type: "text", text: JSON.stringify({ events: activity.filter((event) => event.seq > (raw.after ?? 0)), last: activitySeq }) }] }));
+
   server.registerTool("read_IDs", {
     title: "List agents waiting for instructions",
     description: "List agent IDs seen on this server recently (most recent first) with their state: 'waiting' (parked in wait_for_instructions), 'thinking' (working on an instruction it received) or 'idle' (seen, not parked), plus how many instructions are queued for it. Use this to discover which chat to send work to.",
@@ -230,16 +238,39 @@ function runT3(args: string[], stdin?: string): Promise<string> {
   });
 }
 
+// Recent tool calls from every agent, shared by all per-request servers, for read_activity.
+// shortcut: events are not tagged with the agent that made them (tool calls carry no agent id); with several busy agents a watcher sees all of them.
+type ActivityEvent = { seq: number; call: number; at: string; tool: string; status: "started" | "completed" | "failed"; input?: Record<string, unknown>; output?: string };
+const activity: ActivityEvent[] = [];
+const MAX_ACTIVITY_EVENTS = 500;
+const MAX_ACTIVITY_OUTPUT = 4000;
+const UNWATCHED_TOOLS = new Set(["wait_for_instructions", "read_IDs", "send_instruction", "health"]);
+let activitySeq = 0;
+let activityCall = 0;
+
+function recordActivity(event: Omit<ActivityEvent, "seq" | "at">): void {
+  activity.push({ seq: ++activitySeq, at: new Date().toISOString(), ...event });
+  if (activity.length > MAX_ACTIVITY_EVENTS) activity.shift();
+}
+
+function clip(text: string): string {
+  return text.length > MAX_ACTIVITY_OUTPUT ? `${text.slice(0, MAX_ACTIVITY_OUTPUT)}\n… (${text.length - MAX_ACTIVITY_OUTPUT} more characters)` : text;
+}
+
 async function runTool(tool: string, details: Record<string, unknown>, operation: () => Promise<string | ImageResult>, format?: (value: ImageResult) => any): Promise<any> {
   const startedAt = Date.now();
+  const call = UNWATCHED_TOOLS.has(tool) ? 0 : ++activityCall;
+  if (call) recordActivity({ call, tool, status: "started", input: details });
   logEvent("INFO", "utility.tool.start", { tool, ...details });
   try {
     const value = await operation();
+    if (call) recordActivity({ call, tool, status: "completed", output: clip(typeof value === "string" ? value : `Image: ${value.path} (${value.width}×${value.height})`) });
     logEvent("INFO", "utility.tool.complete", { tool, durationMs: Date.now() - startedAt });
     if (format && typeof value !== "string") return format(value);
     return { content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }] };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (call) recordActivity({ call, tool, status: "failed", output: clip(message) });
     logEvent("ERROR", "utility.tool.failed", { tool, durationMs: Date.now() - startedAt, ...errorDetails(error) });
     return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
   }
