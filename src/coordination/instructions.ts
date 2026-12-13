@@ -56,7 +56,11 @@ type AgentSlot = {
   lastActivity: number;
   queue: DeliveredInstruction[];
   thinkingSince?: number;
+  // The last instruction handed out whose sender wants a result back, until that result arrives.
+  unanswered?: DeliveredInstruction;
 };
+
+const RESENT_NOTE = "[UltraVibe] Resent: this was delivered to you before, but no result came back (your chat may have stopped). If you already finished it, just send the result back now.\n\n";
 
 export class InstructionHub {
   private readonly slots = new Map<string, AgentSlot>();
@@ -81,8 +85,13 @@ export class InstructionHub {
   waitFor(id: string, seconds: number, signal?: AbortSignal, onProgress?: (elapsedSeconds: number, totalSeconds: number) => void): Promise<WaitOutcome> {
     const slot = this.slot(id);
     slot.thinkingSince = undefined;
-    const queued = slot.queue.shift();
+    // A result is still owed and its sender is still waiting: the agent lost the instruction
+    // (its chat stopped, or the client dropped the call that carried it), so hand it out again.
+    const lost = slot.unanswered && this.slots.has(slot.unanswered.from) ? slot.unanswered : undefined;
+    if (lost) logEvent("INFO", "instructions.resend", { id, from: lost.from });
+    const queued = lost ? { ...lost, instruction: RESENT_NOTE + lost.instruction } : slot.queue.shift();
     if (queued) {
+      if (!lost) trackAnswer(slot, queued);
       // Picked up an instruction that was sent while nobody was parked: it is
       // now working on it, so the id shows as thinking until it waits again.
       // A reply is a result, not work.
@@ -143,6 +152,9 @@ export class InstructionHub {
     // finished this instruction; the coordination keeps going until killed.
     // Replies carry no directive, or the two sides would ask each other to reply forever.
     const reply = options.reply === true;
+    // A result coming back settles what its sender owed.
+    const sender = this.slots.get(from);
+    if (reply && sender?.unanswered?.from === id) sender.unanswered = undefined;
     const trimmed = instruction.slice(0, MAX_INSTRUCTION_CHARS);
     const text = reply ? trimmed : continueDirective(trimmed, id, from);
     const list = this.waiters.get(id);
@@ -152,7 +164,9 @@ export class InstructionHub {
       slot.thinkingSince = reply ? undefined : Date.now();
       slot.lastActivity = Date.now();
       logEvent("INFO", "instructions.deliver", { id, from, mode: "waiting" });
-      waiter.resolve(received({ from, instruction: text, sentAt: Date.now(), reply }));
+      const delivered = { from, instruction: text, sentAt: Date.now(), reply };
+      trackAnswer(slot, delivered);
+      waiter.resolve(received(delivered));
       return { delivered: "waiting", queued: 0 };
     }
     if (slot.queue.length >= MAX_QUEUED_PER_ID) {
@@ -207,6 +221,10 @@ export class InstructionHub {
       if (idle && !busy) this.slots.delete(id);
     }
   }
+}
+
+function trackAnswer(slot: AgentSlot, instruction: DeliveredInstruction): void {
+  if (!instruction.reply && instruction.from !== "anonymous") slot.unanswered = instruction;
 }
 
 function received(instruction: DeliveredInstruction): WaitOutcome {

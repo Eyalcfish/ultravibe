@@ -41,6 +41,33 @@ describe("instruction hub", () => {
     expect(hub.list().find((agent) => agent.id === "t3-boss")?.state).toBe("idle");
   });
 
+  it("resends an instruction the agent lost until its result comes back", async () => {
+    const hub = new InstructionHub();
+    const boss = hub.waitFor("boss", 30);
+    const first = hub.waitFor("worker-lost", 30);
+    hub.send("worker-lost", "count the files", "boss");
+    expect(await first).toMatchObject({ status: "received", from: "boss" });
+
+    // The chat stopped before it saw the instruction and came back with a new wait.
+    const again = await hub.waitFor("worker-lost", 30);
+    expect(again).toMatchObject({ status: "received", from: "boss" });
+    expect(again.status === "received" ? again.instruction : "").toMatch(/^\[UltraVibe\] Resent:[\s\S]*count the files/);
+
+    hub.send("boss", "42", "worker-lost", { reply: true });
+    expect(await boss).toMatchObject({ status: "received", instruction: "42", reply: true });
+    expect(await hub.waitFor("worker-lost", 1)).toMatchObject({ status: "timeout" });
+  });
+
+  it("does not resend once the sender has gone", async () => {
+    const hub = new InstructionHub();
+    void hub.waitFor("t3-turn", 30);
+    const first = hub.waitFor("worker-gone", 30);
+    hub.send("worker-gone", "do it", "t3-turn");
+    await first;
+    hub.send("t3-turn", "", "worker-gone", { kill: true });
+    expect(await hub.waitFor("worker-gone", 1)).toMatchObject({ status: "timeout" });
+  });
+
   it("asks anonymous senders for no reply", async () => {
     const hub = new InstructionHub();
     const worker = hub.waitFor("worker-anon", 30);
