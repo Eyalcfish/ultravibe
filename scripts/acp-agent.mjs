@@ -84,10 +84,10 @@ async function relayActivity(sessionId, worker) {
     let page = await callTool("read_activity", { after: seen });
     if (page.instance !== instance) {
       // The server restarted and numbers from zero again: read its whole log.
-      ({ instance } = page);
       started.clear();
       seen = 0;
       page = await callTool("read_activity", { after: seen });
+      ({ instance } = page);
     }
     for (const event of page.events) {
       seen = event.seq;
