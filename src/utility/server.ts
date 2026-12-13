@@ -3,6 +3,7 @@
 // read_file, write_file, edit_file, grep_search, run_command — plus read_image
 // and health. Full-disk access and unrestricted shell per operator config.
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { readImage, type ImageResult } from "../images/reader.js";
@@ -148,11 +149,11 @@ export function createUtilityServer(): McpServer {
 
   server.registerTool("read_activity", {
     title: "Read recent tool activity",
-    description: "List recent tool calls made through this server by any agent (commands run, files read or edited, searches, T3 thread calls), oldest first: {events:[{seq, call, at, tool, agent?, status:'started'|'completed'|'failed', input?, output?}], last}. agent is the caller's agent_id; untagged calls have none. A call has a 'started' event and then a 'completed' or 'failed' one with the same call number and its output, truncated. Pass after = the last seq you saw to get only newer events.",
+    description: "List recent tool calls made through this server by any agent (commands run, files read or edited, searches, T3 thread calls), oldest first: {events:[{seq, call, at, tool, agent?, status:'started'|'completed'|'failed', input?, output?}], last, instance}. agent is the caller's agent_id; untagged calls have none. instance changes when the server restarts, which restarts seq and call numbering. A call has a 'started' event and then a 'completed' or 'failed' one with the same call number and its output, truncated. Pass after = the last seq you saw to get only newer events.",
     inputSchema: { after: z.number().int().min(0).optional().describe("Only return events with a seq greater than this (default 0)") },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   // Not wrapped in runTool: watchers poll this every second and would flood the log.
-  }, (raw) => ({ content: [{ type: "text", text: JSON.stringify({ events: activity.filter((event) => event.seq > (raw.after ?? 0)), last: activitySeq }) }] }));
+  }, (raw) => ({ content: [{ type: "text", text: JSON.stringify({ events: activity.filter((event) => event.seq > (raw.after ?? 0)), last: activitySeq, instance: activityInstance }) }] }));
 
   server.registerTool("read_IDs", {
     title: "List agents waiting for instructions",
@@ -248,6 +249,7 @@ const MAX_ACTIVITY_EVENTS = 500;
 const MAX_ACTIVITY_OUTPUT = 4000;
 const UNWATCHED_TOOLS = new Set(["wait_for_instructions", "read_IDs", "send_instruction", "health"]);
 let activitySeq = 0;
+const activityInstance = randomUUID();
 let activityCall = 0;
 
 function recordActivity(event: Omit<ActivityEvent, "seq" | "at">): void {

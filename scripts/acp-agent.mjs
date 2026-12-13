@@ -25,12 +25,12 @@ const WAIT_SECONDS = 50;
 const OWN_PREFIX = "t3-acp-";
 
 let client;
-async function callTool(name, args, signal) {
+async function callTool(name, args, signal, timeout = (WAIT_SECONDS + 10) * 1000) {
   if (!client) {
     client = new Client({ name: "ultravibe-acp", version: "1.0.0" });
     await client.connect(new StreamableHTTPClientTransport(mcpUrl));
   }
-  const result = await client.callTool({ name, arguments: args }, undefined, { signal, timeout: (WAIT_SECONDS + 10) * 1000 });
+  const result = await client.callTool({ name, arguments: args }, undefined, { signal, timeout });
   const text = result.content?.[0]?.text ?? "";
   if (result.isError) throw new Error(text);
   return JSON.parse(text);
@@ -77,14 +77,21 @@ function toolTitle({ tool, input = {} }) {
 
 // Mirrors the worker's tool calls (from read_activity) into the T3 thread as ACP tool calls.
 async function relayActivity(sessionId, worker) {
-  let seen = (await callTool("read_activity", { after: Number.MAX_SAFE_INTEGER })).last;
+  let { last: seen, instance } = await callTool("read_activity", { after: Number.MAX_SAFE_INTEGER });
   const started = new Set();
   let chain = Promise.resolve();
   const pull = async () => {
-    const { events } = await callTool("read_activity", { after: seen });
-    for (const event of events) {
+    let page = await callTool("read_activity", { after: seen });
+    if (page.instance !== instance) {
+      // The server restarted and numbers from zero again: read its whole log.
+      ({ instance } = page);
+      started.clear();
+      seen = 0;
+      page = await callTool("read_activity", { after: seen });
+    }
+    for (const event of page.events) {
       seen = event.seq;
-      const toolCallId = `ultravibe-${event.call}`;
+      const toolCallId = `ultravibe-${page.instance}-${event.call}`;
       if (event.status === "started" && event.agent === worker) {
         started.add(toolCallId);
         const locations = typeof event.input?.path === "string" ? [{ path: event.input.path }] : undefined;
@@ -156,7 +163,7 @@ async function prompt({ sessionId, prompt: blocks }) {
   } finally {
     await stopRelay?.();
     // Free the turn's id: it leaves read_IDs, and a wait the cancel left parked on the server ends.
-    if (me) await callTool("send_instruction", { id: me, kill: true }).catch(() => {});
+    if (me) await callTool("send_instruction", { id: me, kill: true }, undefined, 3000).catch(() => {});
     if (current.abort === abort) current.abort = undefined;
   }
 }

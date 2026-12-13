@@ -221,7 +221,7 @@ function continueDirective(instruction: string, id: string, from: string): strin
   const replyStep = from === "anonymous"
     ? ""
     : ` first send your result back with send_instruction(id: ${JSON.stringify(from)}, instruction: <your result>, reply: true, from: ${JSON.stringify(id)}), then`;
-  return `${instruction}\n\n---\n[UltraVibe] Pass agent_id: ${JSON.stringify(id)} to every tool you call, so your work shows as yours. When this task is finished,${replyStep} call wait_for_instructions again with id "${id}" to receive your next instruction. Keep doing that until a kill instruction stops you.`;
+  return `${instruction}\n\n---\n[UltraVibe] Pass agent_id: ${JSON.stringify(id)} to every tool that takes it, so your work shows as yours. When this task is finished,${replyStep} call wait_for_instructions again with id "${id}" to receive your next instruction. Keep doing that until a kill instruction stops you.`;
 }
 
 // One hub per server process: every MCP client connected to this server sees

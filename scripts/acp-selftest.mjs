@@ -70,8 +70,8 @@ try {
   assert.deepEqual((await cancelled).result, { stopReason: "cancelled" });
   assert.equal(lastMessage(), "pong");
 
-  // The cancelled turn's late answer does not end the next turn. Its aborted wait stays parked on
-  // the stateless server until it times out; use it up so "late" is queued, as it is after that timeout.
+  // The cancelled turn's late answer does not end the next turn. "absorbed" uses up the wait a cancel
+  // leaves parked on the stateless server when nothing frees the turn's id, so the check fails on such code.
   await tool("send_instruction", { id: task2.from, instruction: "absorbed", reply: true, from: "someone-else" });
   await tool("send_instruction", { id: task2.from, instruction: "late", reply: true, from: workerId });
   const fresh = request("session/prompt", { sessionId: created.sessionId, prompt: [{ type: "text", text: "say fresh" }] });
