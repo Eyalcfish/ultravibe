@@ -56,8 +56,8 @@ type AgentSlot = {
   lastActivity: number;
   queue: DeliveredInstruction[];
   thinkingSince?: number;
-  // The last instruction handed out whose sender wants a result back, until that result arrives.
-  unanswered?: DeliveredInstruction;
+  // Per sender: the last instruction handed out that wants a result back, until that result arrives.
+  unanswered: Map<string, DeliveredInstruction>;
 };
 
 const RESENT_NOTE = "[UltraVibe] Resent: this was delivered to you before, but no result came back (your chat may have stopped). If you already finished it, just send the result back now.\n\n";
@@ -71,7 +71,7 @@ export class InstructionHub {
     let slot = this.slots.get(id);
     if (!slot) {
       this.prune();
-      slot = { id, createdAt: now, lastActivity: now, queue: [] };
+      slot = { id, createdAt: now, lastActivity: now, queue: [], unanswered: new Map() };
       this.slots.set(id, slot);
     }
     slot.lastActivity = now;
@@ -89,7 +89,14 @@ export class InstructionHub {
     // (its chat stopped, or the client dropped the call that carried it), so hand it out again.
     // Newer queued work goes first and replaces the record, so a silent agent cannot starve it.
     const next = slot.queue.shift();
-    const lost = !next && slot.unanswered && this.slots.has(slot.unanswered.from) ? slot.unanswered : undefined;
+    let lost: DeliveredInstruction | undefined;
+    for (const [sender, owed] of next ? [] : slot.unanswered) {
+      if (this.slots.has(sender)) {
+        lost = owed;
+        break;
+      }
+      slot.unanswered.delete(sender); // that sender is gone
+    }
     if (lost) logEvent("INFO", "instructions.resend", { id, from: lost.from });
     const queued = next ?? (lost && { ...lost, instruction: RESENT_NOTE + lost.instruction });
     if (queued) {
@@ -165,7 +172,7 @@ export class InstructionHub {
     if (!reply && from !== "anonymous") this.slot(from);
     // A result coming back settles what its sender owed.
     const sender = this.slots.get(from);
-    if (reply && sender?.unanswered?.from === id) sender.unanswered = undefined;
+    if (reply) sender?.unanswered.delete(id);
     if (parked) {
       const waiter = list.shift()!;
       if (list.length === 0) this.waiters.delete(id);
@@ -229,7 +236,7 @@ export class InstructionHub {
 }
 
 function trackAnswer(slot: AgentSlot, instruction: DeliveredInstruction): void {
-  if (!instruction.reply && instruction.from !== "anonymous") slot.unanswered = instruction;
+  if (!instruction.reply && instruction.from !== "anonymous") slot.unanswered.set(instruction.from, instruction);
 }
 
 function received(instruction: DeliveredInstruction): WaitOutcome {

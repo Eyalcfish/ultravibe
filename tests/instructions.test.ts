@@ -77,6 +77,21 @@ describe("instruction hub", () => {
     expect(next.status === "received" ? next.instruction : "").toMatch(/^task B/);
   });
 
+  it("keeps a lost instruction from one sender while serving another", async () => {
+    const hub = new InstructionHub();
+    void hub.waitFor("boss-a", 30);
+    const first = hub.waitFor("worker-two", 30);
+    hub.send("worker-two", "task A", "boss-a");
+    await first; // lost by the chat
+    hub.send("worker-two", "task B", "boss-c");
+    const b = await hub.waitFor("worker-two", 30);
+    expect(b.status === "received" ? b.instruction : "").toMatch(/^task B/);
+    hub.send("boss-c", "B done", "worker-two", { reply: true });
+    const again = await hub.waitFor("worker-two", 30);
+    expect(again).toMatchObject({ status: "received", from: "boss-a" });
+    expect(again.status === "received" ? again.instruction : "").toMatch(/Resent:[\s\S]*task A/);
+  });
+
   it("keeps the instruction owed when the reply cannot be delivered", async () => {
     const hub = new InstructionHub();
     const first = hub.waitFor("worker-full", 30);
