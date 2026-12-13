@@ -87,11 +87,13 @@ export class InstructionHub {
     slot.thinkingSince = undefined;
     // A result is still owed and its sender is still waiting: the agent lost the instruction
     // (its chat stopped, or the client dropped the call that carried it), so hand it out again.
-    const lost = slot.unanswered && this.slots.has(slot.unanswered.from) ? slot.unanswered : undefined;
+    // Newer queued work goes first and replaces the record, so a silent agent cannot starve it.
+    const next = slot.queue.shift();
+    const lost = !next && slot.unanswered && this.slots.has(slot.unanswered.from) ? slot.unanswered : undefined;
     if (lost) logEvent("INFO", "instructions.resend", { id, from: lost.from });
-    const queued = lost ? { ...lost, instruction: RESENT_NOTE + lost.instruction } : slot.queue.shift();
+    const queued = next ?? (lost && { ...lost, instruction: RESENT_NOTE + lost.instruction });
     if (queued) {
-      if (!lost) trackAnswer(slot, queued);
+      if (next) trackAnswer(slot, next);
       // Picked up an instruction that was sent while nobody was parked: it is
       // now working on it, so the id shows as thinking until it waits again.
       // A reply is a result, not work.
@@ -152,13 +154,19 @@ export class InstructionHub {
     // finished this instruction; the coordination keeps going until killed.
     // Replies carry no directive, or the two sides would ask each other to reply forever.
     const reply = options.reply === true;
-    // A result coming back settles what its sender owed.
-    const sender = this.slots.get(from);
-    if (reply && sender?.unanswered?.from === id) sender.unanswered = undefined;
     const trimmed = instruction.slice(0, MAX_INSTRUCTION_CHARS);
     const text = reply ? trimmed : continueDirective(trimmed, id, from);
     const list = this.waiters.get(id);
-    if (list && list.length > 0) {
+    const parked = list !== undefined && list.length > 0;
+    if (!parked && slot.queue.length >= MAX_QUEUED_PER_ID) {
+      throw new BridgeError("instruction_queue_full", `Agent "${id}" already has ${slot.queue.length} instructions queued; wait for it to consume them.`);
+    }
+    // A sender that wants a result exists from now on, so the instruction can be resent while it waits.
+    if (!reply && from !== "anonymous") this.slot(from);
+    // A result coming back settles what its sender owed.
+    const sender = this.slots.get(from);
+    if (reply && sender?.unanswered?.from === id) sender.unanswered = undefined;
+    if (parked) {
       const waiter = list.shift()!;
       if (list.length === 0) this.waiters.delete(id);
       slot.thinkingSince = reply ? undefined : Date.now();
@@ -168,9 +176,6 @@ export class InstructionHub {
       trackAnswer(slot, delivered);
       waiter.resolve(received(delivered));
       return { delivered: "waiting", queued: 0 };
-    }
-    if (slot.queue.length >= MAX_QUEUED_PER_ID) {
-      throw new BridgeError("instruction_queue_full", `Agent "${id}" already has ${slot.queue.length} instructions queued; wait for it to consume them.`);
     }
     slot.queue.push({ from, instruction: text, sentAt: Date.now(), reply });
     logEvent("INFO", "instructions.deliver", { id, from, mode: "queued", queue: slot.queue.length });
