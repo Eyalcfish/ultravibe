@@ -76,7 +76,7 @@ function toolTitle({ tool, input = {} }) {
 }
 
 // Mirrors the worker's tool calls (from read_activity) into the T3 thread as ACP tool calls.
-async function relayActivity(sessionId) {
+async function relayActivity(sessionId, worker) {
   let seen = (await callTool("read_activity", { after: Number.MAX_SAFE_INTEGER })).last;
   const started = new Set();
   let chain = Promise.resolve();
@@ -85,7 +85,7 @@ async function relayActivity(sessionId) {
     for (const event of events) {
       seen = event.seq;
       const toolCallId = `ultravibe-${event.call}`;
-      if (event.status === "started") {
+      if (event.status === "started" && event.agent === worker) {
         started.add(toolCallId);
         const locations = typeof event.input?.path === "string" ? [{ path: event.input.path }] : undefined;
         update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: toolTitle(event), kind: KINDS[event.tool] ?? "other", status: "in_progress", rawInput: event.input, locations });
@@ -118,11 +118,12 @@ async function prompt({ sessionId, prompt: blocks }) {
       say(sessionId, "agent_message_chunk", "No UltraVibe agent is waiting. In the agent's chat, call wait_for_instructions with an id such as gemini-1, then send this again.");
       return { stopReason: "end_turn" };
     }
-    const me = `${OWN_PREFIX}${sessionId}`;
+    // A fresh reply id per turn, so an answer to a cancelled turn never ends a later one.
+    // shortcut: such a late answer stays queued on its dead id until the server restarts; drop it if those pile up.
+    const me = `${OWN_PREFIX}${randomUUID()}`;
     const text = blocks.map(blockText).filter(Boolean).join("\n\n");
     const instruction = current.cwd ? `Working directory: ${current.cwd}\n\n${text}` : text;
-    // shortcut: a reply that arrives after a cancel is returned by this session's next turn; tag replies per turn if that bites.
-    stopRelay = await relayActivity(sessionId);
+    stopRelay = await relayActivity(sessionId, worker);
     if (abort.signal.aborted) return { stopReason: "cancelled" };
     await callTool("send_instruction", { id: worker, from: me, instruction });
     say(sessionId, "agent_thought_chunk", `Sent to UltraVibe agent ${worker}; waiting for its reply.`);

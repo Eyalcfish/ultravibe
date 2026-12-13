@@ -32,13 +32,15 @@ export function createUtilityServer(): McpServer {
     file_path: z.string().optional(),
     file: z.string().optional(),
   };
+  // Lets read_activity watchers (like the T3 bridge) tell which agent made a call.
+  const agentTag = { agent_id: z.string().optional().describe("Your own agent id (the one you wait_for_instructions on), so others can see which agent made this call") };
 
   server.registerTool("read_file", {
     title: "Read a file",
     description: "Read lines from a file with line numbers. Accepts absolute paths anywhere on disk, or paths relative to the workspace root.",
-    inputSchema: { ...pathAliases, start_line: z.number().int().optional().describe("1-based start line (optional)"), end_line: z.number().int().optional().describe("1-based end line (optional)") },
+    inputSchema: { ...pathAliases, ...agentTag, start_line: z.number().int().optional().describe("1-based start line (optional)"), end_line: z.number().int().optional().describe("1-based end line (optional)") },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  }, (raw) => runTool("read_file", { path: pickString(raw, ["path", "file_path", "file"]) }, async () => {
+  }, (raw) => runTool("read_file", { agent_id: raw.agent_id, path: pickString(raw, ["path", "file_path", "file"]) }, async () => {
     const target = resolveWorkspacePath(pickString(raw, ["path", "file_path", "file"]));
     return readNumberedLines(target, pickInt(raw, "start_line"), pickInt(raw, "end_line"));
   }));
@@ -46,9 +48,9 @@ export function createUtilityServer(): McpServer {
   server.registerTool("write_file", {
     title: "Write a file",
     description: "Create a new file or completely overwrite an existing file with new content. Parent directories are created automatically.",
-    inputSchema: { ...pathAliases, content: z.string().optional().describe("Full content to write into the file"), contents: z.string().optional(), text: z.string().optional(), new_str: z.string().optional(), data: z.string().optional() },
+    inputSchema: { ...pathAliases, ...agentTag, content: z.string().optional().describe("Full content to write into the file"), contents: z.string().optional(), text: z.string().optional(), new_str: z.string().optional(), data: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-  }, (raw) => runTool("write_file", { path: pickString(raw, ["path", "file_path", "file"]) }, async () => {
+  }, (raw) => runTool("write_file", { agent_id: raw.agent_id, path: pickString(raw, ["path", "file_path", "file"]) }, async () => {
     const target = resolveWorkspacePath(pickString(raw, ["path", "file_path", "file"]));
     const content = pickString(raw, ["content", "contents", "text", "new_str", "data"]);
     return writeEntireFile(target, content);
@@ -57,9 +59,9 @@ export function createUtilityServer(): McpServer {
   server.registerTool("edit_file", {
     title: "Edit a file",
     description: "Patch a file by replacing an exact unique block of text (old_str) with new_str. Line-ending differences are tolerated. If old_str is empty or omitted, creates/overwrites the file.",
-    inputSchema: { ...pathAliases, old_str: z.string().optional().describe("Exact existing block to replace (empty to create/overwrite the file)"), old_content: z.string().optional(), old_text: z.string().optional(), new_str: z.string().optional().describe("Replacement text"), content: z.string().optional(), contents: z.string().optional(), text: z.string().optional() },
+    inputSchema: { ...pathAliases, ...agentTag, old_str: z.string().optional().describe("Exact existing block to replace (empty to create/overwrite the file)"), old_content: z.string().optional(), old_text: z.string().optional(), new_str: z.string().optional().describe("Replacement text"), content: z.string().optional(), contents: z.string().optional(), text: z.string().optional() },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-  }, (raw) => runTool("edit_file", { path: pickString(raw, ["path", "file_path", "file"]) }, async () => {
+  }, (raw) => runTool("edit_file", { agent_id: raw.agent_id, path: pickString(raw, ["path", "file_path", "file"]) }, async () => {
     const target = resolveWorkspacePath(pickString(raw, ["path", "file_path", "file"]));
     const oldStr = pickString(raw, ["old_str", "old_content", "old_text"]);
     const newStr = pickString(raw, ["new_str", "content", "contents", "text"]);
@@ -69,9 +71,9 @@ export function createUtilityServer(): McpServer {
   server.registerTool("grep_search", {
     title: "Search files",
     description: "Search for a regex pattern across files using the bundled ripgrep. Hidden files are skipped by default.",
-    inputSchema: { pattern: z.string().min(1).describe("Regex pattern to search for"), dir: z.string().optional().describe("Directory to search in (default: workspace root)") },
+    inputSchema: { ...agentTag, pattern: z.string().min(1).describe("Regex pattern to search for"), dir: z.string().optional().describe("Directory to search in (default: workspace root)") },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  }, (raw) => runTool("grep_search", { pattern: raw.pattern, dir: raw.dir ?? "." }, async () => {
+  }, (raw) => runTool("grep_search", { agent_id: raw.agent_id, pattern: raw.pattern, dir: raw.dir ?? "." }, async () => {
     const dir = resolveWorkspacePath(typeof raw.dir === "string" && raw.dir !== "" ? raw.dir : ".");
     return grepSearch(raw.pattern, dir);
   }));
@@ -79,9 +81,9 @@ export function createUtilityServer(): McpServer {
   server.registerTool("run_command", {
     title: "Run a shell command",
     description: "Run a shell command and return stdout/stderr combined. Unrestricted: any command the operator's machine allows. Runs in the workspace root unless cwd is given. 30 second default timeout.",
-    inputSchema: { command: z.string().min(1).describe("Shell command to execute"), cwd: z.string().optional().describe("Working directory for the command (default: workspace root)"), timeout_ms: z.number().int().min(1).max(600_000).optional().describe("Timeout in milliseconds (default 30000)") },
+    inputSchema: { ...agentTag, command: z.string().min(1).describe("Shell command to execute"), cwd: z.string().optional().describe("Working directory for the command (default: workspace root)"), timeout_ms: z.number().int().min(1).max(600_000).optional().describe("Timeout in milliseconds (default 30000)") },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-  }, (raw) => runTool("run_command", { command: raw.command, cwd: raw.cwd ?? workspaceRoot }, async () => {
+  }, (raw) => runTool("run_command", { agent_id: raw.agent_id, command: raw.command, cwd: raw.cwd ?? workspaceRoot }, async () => {
     const timeout = typeof raw.timeout_ms === "number" && raw.timeout_ms > 0 ? raw.timeout_ms : 30_000;
     return runShellCommand(raw.command, typeof raw.cwd === "string" ? raw.cwd : undefined, timeout);
   }));
@@ -89,9 +91,9 @@ export function createUtilityServer(): McpServer {
   server.registerTool("read_image", {
     title: "Read an image file",
     description: "Return a local PNG, JPEG, or WebP image as native MCP image content. Large images are automatically resized to fit the 1 MiB MCP image budget.",
-    inputSchema: { path: z.string().min(1) },
+    inputSchema: { ...agentTag, path: z.string().min(1) },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  }, (raw) => runTool("read_image", { path: raw.path }, async () => {
+  }, (raw) => runTool("read_image", { agent_id: raw.agent_id, path: raw.path }, async () => {
     const target = resolveWorkspacePath(raw.path);
     return readImage(target);
   }, imageResponse));
@@ -146,7 +148,7 @@ export function createUtilityServer(): McpServer {
 
   server.registerTool("read_activity", {
     title: "Read recent tool activity",
-    description: "List recent tool calls made through this server by any agent (commands run, files read or edited, searches, T3 thread calls), oldest first: {events:[{seq, call, at, tool, status:'started'|'completed'|'failed', input?, output?}], last}. A call has a 'started' event and then a 'completed' or 'failed' one with the same call number and its output, truncated. Pass after = the last seq you saw to get only newer events.",
+    description: "List recent tool calls made through this server by any agent (commands run, files read or edited, searches, T3 thread calls), oldest first: {events:[{seq, call, at, tool, agent?, status:'started'|'completed'|'failed', input?, output?}], last}. agent is the caller's agent_id, or else the only agent working on an instruction. A call has a 'started' event and then a 'completed' or 'failed' one with the same call number and its output, truncated. Pass after = the last seq you saw to get only newer events.",
     inputSchema: { after: z.number().int().min(0).optional().describe("Only return events with a seq greater than this (default 0)") },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   // Not wrapped in runTool: watchers poll this every second and would flood the log.
@@ -191,6 +193,7 @@ export function createUtilityServer(): McpServer {
     title: "Start a T3 Code thread",
     description: "Start a new T3 Code agent thread in a project and return its id and link as JSON. Follow up with t3_thread_send or t3_thread_show.",
     inputSchema: {
+      ...agentTag,
       project: z.string().min(1).describe("T3 project id, or an absolute path inside the project"),
       message: z.string().min(1).describe("Message for the agent"),
       title: z.string().optional().describe("Thread title (defaults to the message's first line)"),
@@ -200,7 +203,7 @@ export function createUtilityServer(): McpServer {
       wait: waitSchema,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-  }, (raw) => runTool("t3_thread_start", { project: raw.project, wait: raw.wait === true }, () => {
+  }, (raw) => runTool("t3_thread_start", { agent_id: raw.agent_id, project: raw.project, wait: raw.wait === true }, () => {
     const flags = [["--title", raw.title], ["--provider", raw.provider], ["--model", raw.model], ["--worktree", raw.worktree]]
       .flatMap(([flag, value]) => (value ? [flag as string, value as string] : []));
     return runT3(["thread", "start", "--json", ...flags, ...(raw.wait ? ["--wait"] : []), raw.project, "-"], raw.message);
@@ -209,17 +212,17 @@ export function createUtilityServer(): McpServer {
   server.registerTool("t3_thread_send", {
     title: "Send a message to a T3 Code thread",
     description: "Send a message to an existing T3 Code thread. A busy thread gets it as its next turn; nothing is interrupted.",
-    inputSchema: { thread: z.string().min(1).describe("Thread id"), message: z.string().min(1).describe("Message for the agent"), wait: waitSchema },
+    inputSchema: { ...agentTag, thread: z.string().min(1).describe("Thread id"), message: z.string().min(1).describe("Message for the agent"), wait: waitSchema },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-  }, (raw) => runTool("t3_thread_send", { thread: raw.thread, wait: raw.wait === true }, () =>
+  }, (raw) => runTool("t3_thread_send", { agent_id: raw.agent_id, thread: raw.thread, wait: raw.wait === true }, () =>
     runT3(["thread", "send", "--json", ...(raw.wait ? ["--wait"] : []), raw.thread, "-"], raw.message)));
 
   server.registerTool("t3_thread_show", {
     title: "Show a T3 Code thread",
     description: "Show a T3 Code thread's state and its latest messages as JSON.",
-    inputSchema: { thread: z.string().min(1).describe("Thread id"), messages: z.number().int().min(1).optional().describe("How many of the latest messages to include") },
+    inputSchema: { ...agentTag, thread: z.string().min(1).describe("Thread id"), messages: z.number().int().min(1).optional().describe("How many of the latest messages to include") },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-  }, (raw) => runTool("t3_thread_show", { thread: raw.thread }, () =>
+  }, (raw) => runTool("t3_thread_show", { agent_id: raw.agent_id, thread: raw.thread }, () =>
     runT3(["thread", "show", "--json", ...(raw.messages ? ["--messages", String(raw.messages)] : []), raw.thread])));
 
   return server;
@@ -239,8 +242,7 @@ function runT3(args: string[], stdin?: string): Promise<string> {
 }
 
 // Recent tool calls from every agent, shared by all per-request servers, for read_activity.
-// shortcut: events are not tagged with the agent that made them (tool calls carry no agent id); with several busy agents a watcher sees all of them.
-type ActivityEvent = { seq: number; call: number; at: string; tool: string; status: "started" | "completed" | "failed"; input?: Record<string, unknown>; output?: string };
+type ActivityEvent = { seq: number; call: number; at: string; tool: string; agent?: string; status: "started" | "completed" | "failed"; input?: Record<string, unknown>; output?: string };
 const activity: ActivityEvent[] = [];
 const MAX_ACTIVITY_EVENTS = 500;
 const MAX_ACTIVITY_OUTPUT = 4000;
@@ -253,14 +255,21 @@ function recordActivity(event: Omit<ActivityEvent, "seq" | "at">): void {
   if (activity.length > MAX_ACTIVITY_EVENTS) activity.shift();
 }
 
+// A call without agent_id belongs to the one agent working on an instruction, if there is exactly one.
+function soleThinkingAgent(): string | undefined {
+  const thinking = instructionHub.list().filter((agent) => agent.state === "thinking");
+  return thinking.length === 1 ? thinking[0].id : undefined;
+}
+
 function clip(text: string): string {
   return text.length > MAX_ACTIVITY_OUTPUT ? `${text.slice(0, MAX_ACTIVITY_OUTPUT)}\n… (${text.length - MAX_ACTIVITY_OUTPUT} more characters)` : text;
 }
 
 async function runTool(tool: string, details: Record<string, unknown>, operation: () => Promise<string | ImageResult>, format?: (value: ImageResult) => any): Promise<any> {
   const startedAt = Date.now();
+  const { agent_id: agentId, ...input } = details;
   const call = UNWATCHED_TOOLS.has(tool) ? 0 : ++activityCall;
-  if (call) recordActivity({ call, tool, status: "started", input: details });
+  if (call) recordActivity({ call, tool, agent: typeof agentId === "string" && agentId ? agentId : soleThinkingAgent(), status: "started", input });
   logEvent("INFO", "utility.tool.start", { tool, ...details });
   try {
     const value = await operation();

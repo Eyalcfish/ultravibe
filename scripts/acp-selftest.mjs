@@ -45,7 +45,8 @@ try {
   assert.equal(task.status, "received");
   assert.match(task.instruction, /say pong/);
   assert.match(task.instruction, /reply: true/);
-  await worker.callTool({ name: "run_command", arguments: { command: "echo acp-activity-check" } });
+  await worker.callTool({ name: "run_command", arguments: { command: "echo acp-activity-check", agent_id: workerId } });
+  await worker.callTool({ name: "run_command", arguments: { command: "echo other-agent-work", agent_id: "someone-else" } });
   await tool("send_instruction", { id: task.from, instruction: "pong", reply: true, from: workerId });
   assert.deepEqual((await turn).result, { stopReason: "end_turn" });
   assert.equal(lastMessage(), "pong");
@@ -57,15 +58,28 @@ try {
   assert.equal(done?.status, "completed");
   assert.match(done.content[0].content.text, /acp-activity-check/);
   assert.ok(updates.indexOf(done) < updates.findLastIndex((update) => update.sessionUpdate === "agent_message_chunk"), "tool call relayed before the reply");
+  assert.ok(!updates.some((update) => update.title === "echo other-agent-work"), "another agent's command is not shown");
 
   // A reply from another id does not end the turn; cancel does.
   const cancelled = request("session/prompt", { sessionId: created.sessionId, prompt: [{ type: "text", text: "never answered" }] });
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
-  await tool("send_instruction", { id: task.from, instruction: "stray", reply: true, from: "someone-else" });
+  const task2 = await tool("wait_for_instructions", { id: workerId, timeout_seconds: 50 });
+  assert.notEqual(task2.from, task.from, "each turn has its own reply id");
+  await tool("send_instruction", { id: task2.from, instruction: "stray", reply: true, from: "someone-else" });
   await new Promise((resolve) => setTimeout(resolve, 500));
   agent.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: created.sessionId } })}\n`);
   assert.deepEqual((await cancelled).result, { stopReason: "cancelled" });
   assert.equal(lastMessage(), "pong");
+
+  // The cancelled turn's late answer does not end the next turn. Its aborted wait stays parked on
+  // the stateless server until it times out; use it up so "late" is queued, as it is after that timeout.
+  await tool("send_instruction", { id: task2.from, instruction: "absorbed", reply: true, from: "someone-else" });
+  await tool("send_instruction", { id: task2.from, instruction: "late", reply: true, from: workerId });
+  const fresh = request("session/prompt", { sessionId: created.sessionId, prompt: [{ type: "text", text: "say fresh" }] });
+  const task3 = await tool("wait_for_instructions", { id: workerId, timeout_seconds: 50 });
+  await tool("send_instruction", { id: task3.from, instruction: "fresh", reply: true, from: workerId });
+  assert.deepEqual((await fresh).result, { stopReason: "end_turn" });
+  assert.equal(lastMessage(), "fresh");
+  assert.ok(!updates.some((update) => update.content?.text === "late"), "late answer never shown");
 
   console.log("ACP selftest passed");
 } finally {

@@ -20,6 +20,7 @@ describe("instruction hub", () => {
     expect(outcome.status).toBe("received");
     if (outcome.status !== "received") return;
     expect(outcome.instruction).toContain('call wait_for_instructions again with id "worker-loop"');
+    expect(outcome.instruction).toContain('Pass agent_id: "worker-loop" to every tool you call');
   });
 
   it("routes a worker's reply back to the sender without another reply request", async () => {
