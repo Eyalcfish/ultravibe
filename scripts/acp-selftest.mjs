@@ -58,11 +58,14 @@ try {
   assert.match(done.content[0].content.text, /acp-activity-check/);
   assert.ok(updates.indexOf(done) < updates.findLastIndex((update) => update.sessionUpdate === "agent_message_chunk"), "tool call relayed before the reply");
 
-  // Cancel ends a turn whose worker never answers.
+  // A reply from another id does not end the turn; cancel does.
   const cancelled = request("session/prompt", { sessionId: created.sessionId, prompt: [{ type: "text", text: "never answered" }] });
   await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await tool("send_instruction", { id: task.from, instruction: "stray", reply: true, from: "someone-else" });
+  await new Promise((resolve) => setTimeout(resolve, 500));
   agent.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: created.sessionId } })}\n`);
   assert.deepEqual((await cancelled).result, { stopReason: "cancelled" });
+  assert.equal(lastMessage(), "pong");
 
   console.log("ACP selftest passed");
 } finally {
