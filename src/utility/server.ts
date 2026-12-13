@@ -148,7 +148,7 @@ export function createUtilityServer(): McpServer {
 
   server.registerTool("read_activity", {
     title: "Read recent tool activity",
-    description: "List recent tool calls made through this server by any agent (commands run, files read or edited, searches, T3 thread calls), oldest first: {events:[{seq, call, at, tool, agent?, status:'started'|'completed'|'failed', input?, output?}], last}. agent is the caller's agent_id, or else the only agent working on an instruction. A call has a 'started' event and then a 'completed' or 'failed' one with the same call number and its output, truncated. Pass after = the last seq you saw to get only newer events.",
+    description: "List recent tool calls made through this server by any agent (commands run, files read or edited, searches, T3 thread calls), oldest first: {events:[{seq, call, at, tool, agent?, status:'started'|'completed'|'failed', input?, output?}], last}. agent is the caller's agent_id; untagged calls have none. A call has a 'started' event and then a 'completed' or 'failed' one with the same call number and its output, truncated. Pass after = the last seq you saw to get only newer events.",
     inputSchema: { after: z.number().int().min(0).optional().describe("Only return events with a seq greater than this (default 0)") },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   // Not wrapped in runTool: watchers poll this every second and would flood the log.
@@ -255,12 +255,6 @@ function recordActivity(event: Omit<ActivityEvent, "seq" | "at">): void {
   if (activity.length > MAX_ACTIVITY_EVENTS) activity.shift();
 }
 
-// A call without agent_id belongs to the one agent working on an instruction, if there is exactly one.
-function soleThinkingAgent(): string | undefined {
-  const thinking = instructionHub.list().filter((agent) => agent.state === "thinking");
-  return thinking.length === 1 ? thinking[0].id : undefined;
-}
-
 function clip(text: string): string {
   return text.length > MAX_ACTIVITY_OUTPUT ? `${text.slice(0, MAX_ACTIVITY_OUTPUT)}\n… (${text.length - MAX_ACTIVITY_OUTPUT} more characters)` : text;
 }
@@ -269,7 +263,7 @@ async function runTool(tool: string, details: Record<string, unknown>, operation
   const startedAt = Date.now();
   const { agent_id: agentId, ...input } = details;
   const call = UNWATCHED_TOOLS.has(tool) ? 0 : ++activityCall;
-  if (call) recordActivity({ call, tool, agent: typeof agentId === "string" && agentId ? agentId : soleThinkingAgent(), status: "started", input });
+  if (call) recordActivity({ call, tool, agent: typeof agentId === "string" && agentId ? agentId : undefined, status: "started", input });
   logEvent("INFO", "utility.tool.start", { tool, ...details });
   try {
     const value = await operation();

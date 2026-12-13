@@ -30,7 +30,7 @@ async function callTool(name, args, signal) {
     client = new Client({ name: "ultravibe-acp", version: "1.0.0" });
     await client.connect(new StreamableHTTPClientTransport(mcpUrl));
   }
-  const result = await client.callTool({ name, arguments: args }, undefined, { signal, timeout: (WAIT_SECONDS + 30) * 1000 });
+  const result = await client.callTool({ name, arguments: args }, undefined, { signal, timeout: (WAIT_SECONDS + 10) * 1000 });
   const text = result.content?.[0]?.text ?? "";
   if (result.isError) throw new Error(text);
   return JSON.parse(text);
@@ -106,6 +106,7 @@ async function prompt({ sessionId, prompt: blocks }) {
   const abort = new AbortController();
   current.abort = abort;
   let stopRelay;
+  let me;
   try {
     let worker = current.model;
     if (worker === "auto") {
@@ -120,15 +121,27 @@ async function prompt({ sessionId, prompt: blocks }) {
     }
     // A fresh reply id per turn, so an answer to a cancelled turn never ends a later one.
     // shortcut: such a late answer stays queued on its dead id until the server restarts; drop it if those pile up.
-    const me = `${OWN_PREFIX}${randomUUID()}`;
+    me = `${OWN_PREFIX}${randomUUID()}`;
     const text = blocks.map(blockText).filter(Boolean).join("\n\n");
     const instruction = current.cwd ? `Working directory: ${current.cwd}\n\n${text}` : text;
     stopRelay = await relayActivity(sessionId, worker);
     if (abort.signal.aborted) return { stopReason: "cancelled" };
     await callTool("send_instruction", { id: worker, from: me, instruction });
     say(sessionId, "agent_thought_chunk", `Sent to UltraVibe agent ${worker}; waiting for its reply.`);
+    let reconnecting = false;
     for (;;) {
-      const outcome = await callTool("wait_for_instructions", { id: me, timeout_seconds: WAIT_SECONDS }, abort.signal);
+      let outcome;
+      try {
+        outcome = await callTool("wait_for_instructions", { id: me, timeout_seconds: WAIT_SECONDS }, abort.signal);
+      } catch (error) {
+        if (abort.signal.aborted) return { stopReason: "cancelled" };
+        // The server restarted or dropped the stream: reconnect and wait again; the reply stays queued on our id.
+        if (!reconnecting) say(sessionId, "agent_thought_chunk", `Lost the connection to UltraVibe (${error instanceof Error ? error.message : error}); still waiting for ${worker}.`);
+        reconnecting = true;
+        client = undefined;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        continue;
+      }
       // Ignore anything but this worker's answer (e.g. a late reply from a worker picked earlier).
       if ((outcome.status === "received" && outcome.reply && outcome.from === worker) || outcome.status === "killed") {
         await stopRelay();
@@ -142,6 +155,8 @@ async function prompt({ sessionId, prompt: blocks }) {
     throw error;
   } finally {
     await stopRelay?.();
+    // Free the turn's id: it leaves read_IDs, and a wait the cancel left parked on the server ends.
+    if (me) await callTool("send_instruction", { id: me, kill: true }).catch(() => {});
     if (current.abort === abort) current.abort = undefined;
   }
 }

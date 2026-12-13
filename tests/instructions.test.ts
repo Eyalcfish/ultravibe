@@ -34,6 +34,11 @@ describe("instruction hub", () => {
     const boss = hub.waitFor("t3-boss", 30);
     hub.send("t3-boss", "main", "worker-r", { reply: true });
     expect(await boss).toEqual({ status: "received", from: "worker-r", instruction: "main", sentAt: expect.any(String), reply: true });
+    // A reply is a result, not work: the receiver does not show as thinking, parked or queued.
+    expect(hub.list().find((agent) => agent.id === "t3-boss")?.state).toBe("idle");
+    hub.send("t3-boss", "late", "worker-r", { reply: true });
+    await hub.waitFor("t3-boss", 30);
+    expect(hub.list().find((agent) => agent.id === "t3-boss")?.state).toBe("idle");
   });
 
   it("asks anonymous senders for no reply", async () => {

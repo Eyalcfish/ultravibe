@@ -85,7 +85,8 @@ export class InstructionHub {
     if (queued) {
       // Picked up an instruction that was sent while nobody was parked: it is
       // now working on it, so the id shows as thinking until it waits again.
-      slot.thinkingSince = Date.now();
+      // A reply is a result, not work.
+      slot.thinkingSince = queued.reply ? undefined : Date.now();
       slot.lastActivity = Date.now();
       return Promise.resolve(received(queued));
     }
@@ -148,7 +149,7 @@ export class InstructionHub {
     if (list && list.length > 0) {
       const waiter = list.shift()!;
       if (list.length === 0) this.waiters.delete(id);
-      slot.thinkingSince = Date.now();
+      slot.thinkingSince = reply ? undefined : Date.now();
       slot.lastActivity = Date.now();
       logEvent("INFO", "instructions.deliver", { id, from, mode: "waiting" });
       waiter.resolve(received({ from, instruction: text, sentAt: Date.now(), reply }));
