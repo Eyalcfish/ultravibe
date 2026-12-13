@@ -56,7 +56,11 @@ type AgentSlot = {
   lastActivity: number;
   queue: DeliveredInstruction[];
   thinkingSince?: number;
+  // Per sender: the last instruction handed out that wants a result back, until that result arrives.
+  unanswered: Map<string, DeliveredInstruction>;
 };
+
+const RESENT_NOTE = "[UltraVibe] Resent: this was delivered to you before, but no result came back (your chat may have stopped). If you already finished it, just send the result back now.\n\n";
 
 export class InstructionHub {
   private readonly slots = new Map<string, AgentSlot>();
@@ -67,7 +71,7 @@ export class InstructionHub {
     let slot = this.slots.get(id);
     if (!slot) {
       this.prune();
-      slot = { id, createdAt: now, lastActivity: now, queue: [] };
+      slot = { id, createdAt: now, lastActivity: now, queue: [], unanswered: new Map() };
       this.slots.set(id, slot);
     }
     slot.lastActivity = now;
@@ -81,11 +85,26 @@ export class InstructionHub {
   waitFor(id: string, seconds: number, signal?: AbortSignal, onProgress?: (elapsedSeconds: number, totalSeconds: number) => void): Promise<WaitOutcome> {
     const slot = this.slot(id);
     slot.thinkingSince = undefined;
-    const queued = slot.queue.shift();
+    // A result is still owed and its sender is still waiting: the agent lost the instruction
+    // (its chat stopped, or the client dropped the call that carried it), so hand it out again.
+    // Newer queued work goes first and replaces the record, so a silent agent cannot starve it.
+    const next = slot.queue.shift();
+    let lost: DeliveredInstruction | undefined;
+    for (const [sender, owed] of next ? [] : slot.unanswered) {
+      if (this.slots.has(sender)) {
+        lost = owed;
+        break;
+      }
+      slot.unanswered.delete(sender); // that sender is gone
+    }
+    if (lost) logEvent("INFO", "instructions.resend", { id, from: lost.from });
+    const queued = next ?? (lost && { ...lost, instruction: RESENT_NOTE + lost.instruction });
     if (queued) {
+      if (next) trackAnswer(slot, next);
       // Picked up an instruction that was sent while nobody was parked: it is
       // now working on it, so the id shows as thinking until it waits again.
-      slot.thinkingSince = Date.now();
+      // A reply is a result, not work.
+      slot.thinkingSince = queued.reply ? undefined : Date.now();
       slot.lastActivity = Date.now();
       return Promise.resolve(received(queued));
     }
@@ -145,17 +164,25 @@ export class InstructionHub {
     const trimmed = instruction.slice(0, MAX_INSTRUCTION_CHARS);
     const text = reply ? trimmed : continueDirective(trimmed, id, from);
     const list = this.waiters.get(id);
-    if (list && list.length > 0) {
+    const parked = list !== undefined && list.length > 0;
+    if (!parked && slot.queue.length >= MAX_QUEUED_PER_ID) {
+      throw new BridgeError("instruction_queue_full", `Agent "${id}" already has ${slot.queue.length} instructions queued; wait for it to consume them.`);
+    }
+    // A sender that wants a result exists from now on, so the instruction can be resent while it waits.
+    if (!reply && from !== "anonymous") this.slot(from);
+    // A result coming back settles what its sender owed.
+    const sender = this.slots.get(from);
+    if (reply) sender?.unanswered.delete(id);
+    if (parked) {
       const waiter = list.shift()!;
       if (list.length === 0) this.waiters.delete(id);
-      slot.thinkingSince = Date.now();
+      slot.thinkingSince = reply ? undefined : Date.now();
       slot.lastActivity = Date.now();
       logEvent("INFO", "instructions.deliver", { id, from, mode: "waiting" });
-      waiter.resolve(received({ from, instruction: text, sentAt: Date.now(), reply }));
+      const delivered = { from, instruction: text, sentAt: Date.now(), reply };
+      trackAnswer(slot, delivered);
+      waiter.resolve(received(delivered));
       return { delivered: "waiting", queued: 0 };
-    }
-    if (slot.queue.length >= MAX_QUEUED_PER_ID) {
-      throw new BridgeError("instruction_queue_full", `Agent "${id}" already has ${slot.queue.length} instructions queued; wait for it to consume them.`);
     }
     slot.queue.push({ from, instruction: text, sentAt: Date.now(), reply });
     logEvent("INFO", "instructions.deliver", { id, from, mode: "queued", queue: slot.queue.length });
@@ -208,6 +235,10 @@ export class InstructionHub {
   }
 }
 
+function trackAnswer(slot: AgentSlot, instruction: DeliveredInstruction): void {
+  if (!instruction.reply && instruction.from !== "anonymous") slot.unanswered.set(instruction.from, instruction);
+}
+
 function received(instruction: DeliveredInstruction): WaitOutcome {
   const base = { status: "received" as const, from: instruction.from, instruction: instruction.instruction, sentAt: new Date(instruction.sentAt).toISOString() };
   return instruction.reply ? { ...base, reply: true } : { ...base, next_action: "wait_for_instructions" };
@@ -220,7 +251,7 @@ function continueDirective(instruction: string, id: string, from: string): strin
   const replyStep = from === "anonymous"
     ? ""
     : ` first send your result back with send_instruction(id: ${JSON.stringify(from)}, instruction: <your result>, reply: true, from: ${JSON.stringify(id)}), then`;
-  return `${instruction}\n\n---\n[UltraVibe] When this task is finished,${replyStep} call wait_for_instructions again with id "${id}" to receive your next instruction. Keep doing that until a kill instruction stops you.`;
+  return `${instruction}\n\n---\n[UltraVibe] Pass agent_id: ${JSON.stringify(id)} to every tool that takes it, so your work shows as yours. When this task is finished,${replyStep} call wait_for_instructions again with id "${id}" to receive your next instruction. Keep doing that until a kill instruction stops you.`;
 }
 
 // One hub per server process: every MCP client connected to this server sees
