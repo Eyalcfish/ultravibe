@@ -55,6 +55,7 @@ The Codex server provides tools for managing Codex app-server chats. The Utility
 - `utility_read_file` and `utility_write_file` for controlled text-file access
 - `utility_read_image` for local PNG, JPEG, and WebP inspection
 - `utility_health` for a lightweight health check
+- `t3_thread_start`, `t3_thread_send` and `t3_thread_show` to start, message and read T3 Code threads. They call the `t3 thread` CLI, so `t3` must be on the server's `PATH` and the T3 Code server must be running. Pass `wait: true` to block until the agent replies (up to 10 minutes).
 
 ## Development
 

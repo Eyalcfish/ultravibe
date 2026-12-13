@@ -2,6 +2,7 @@
 // itself (e.g. Gemini), mirroring the conn_gemini "local-agent-mcp" tool set:
 // read_file, write_file, edit_file, grep_search, run_command — plus read_image
 // and health. Full-disk access and unrestricted shell per operator config.
+import { execFile } from "node:child_process";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { readImage, type ImageResult } from "../images/reader.js";
@@ -172,7 +173,59 @@ export function createUtilityServer(): McpServer {
     });
   });
 
+  // --- T3 Code threads ------------------------------------------------------
+  // Thin wrappers over the `t3 thread` CLI, which talks to the running T3 server.
+  const waitSchema = z.boolean().optional().describe("Wait for the agent to finish and return its reply (up to 10 minutes). Default false: return as soon as the thread is started/queued");
+
+  server.registerTool("t3_thread_start", {
+    title: "Start a T3 Code thread",
+    description: "Start a new T3 Code agent thread in a project and return its id and link as JSON. Follow up with t3_thread_send or t3_thread_show.",
+    inputSchema: {
+      project: z.string().min(1).describe("T3 project id, or an absolute path inside the project"),
+      message: z.string().min(1).describe("Message for the agent"),
+      title: z.string().optional().describe("Thread title (defaults to the message's first line)"),
+      provider: z.string().optional().describe("Provider instance id, e.g. claudeAgent or codex. Requires model"),
+      model: z.string().optional().describe("Model slug (defaults to the project's default model)"),
+      worktree: z.string().optional().describe("Run in a new git worktree based on this branch, tag or commit"),
+      wait: waitSchema,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  }, (raw) => runTool("t3_thread_start", { project: raw.project, wait: raw.wait === true }, () => {
+    const flags = [["--title", raw.title], ["--provider", raw.provider], ["--model", raw.model], ["--worktree", raw.worktree]]
+      .flatMap(([flag, value]) => (value ? [flag as string, value as string] : []));
+    return runT3(["thread", "start", "--json", ...flags, ...(raw.wait ? ["--wait"] : []), raw.project, "-"], raw.message);
+  }));
+
+  server.registerTool("t3_thread_send", {
+    title: "Send a message to a T3 Code thread",
+    description: "Send a message to an existing T3 Code thread. A busy thread gets it as its next turn; nothing is interrupted.",
+    inputSchema: { thread: z.string().min(1).describe("Thread id"), message: z.string().min(1).describe("Message for the agent"), wait: waitSchema },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  }, (raw) => runTool("t3_thread_send", { thread: raw.thread, wait: raw.wait === true }, () =>
+    runT3(["thread", "send", "--json", ...(raw.wait ? ["--wait"] : []), raw.thread, "-"], raw.message)));
+
+  server.registerTool("t3_thread_show", {
+    title: "Show a T3 Code thread",
+    description: "Show a T3 Code thread's state and its latest messages as JSON.",
+    inputSchema: { thread: z.string().min(1).describe("Thread id"), messages: z.number().int().min(1).optional().describe("How many of the latest messages to include") },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  }, (raw) => runTool("t3_thread_show", { thread: raw.thread }, () =>
+    runT3(["thread", "show", "--json", ...(raw.messages ? ["--messages", String(raw.messages)] : []), raw.thread])));
+
   return server;
+}
+
+// The message goes through stdin ("-") so text starting with "-" is never parsed as a flag.
+function runT3(args: string[], stdin?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile("t3", args, { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`t3 ${args[1]} failed (${error.code ?? error.signal ?? error.message}): ${`${stdout}${stderr}`.trim()}`));
+      else resolve(stdout.trim() || "(no output)");
+    });
+    // EPIPE when t3 exits without reading stdin; the exit callback above already reports why.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(stdin ?? "");
+  });
 }
 
 async function runTool(tool: string, details: Record<string, unknown>, operation: () => Promise<string | ImageResult>, format?: (value: ImageResult) => any): Promise<any> {
