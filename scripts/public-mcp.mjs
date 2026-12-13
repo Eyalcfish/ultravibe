@@ -6,7 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 process.loadEnvFile(".env.local");
 const serverPort = Number(process.env.MCP_PORT ?? "3000");
 const urlToken = process.env.MCP_URL_TOKEN;
-const tokenMode = Boolean(urlToken);
+// With both secrets set the server serves both; print the OAuth URL, since the secret URL is then for local clients such as T3 Code.
+const tokenMode = Boolean(urlToken) && !process.env.MCP_AUTH_PASSWORD;
 const cloudflareToken = process.env.CLOUDFLARE_TUNNEL_TOKEN;
 const serverEnvironment = { ...process.env };
 delete serverEnvironment.CLOUDFLARE_TUNNEL_TOKEN;

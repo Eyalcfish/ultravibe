@@ -22,6 +22,27 @@ describe("instruction hub", () => {
     expect(outcome.instruction).toContain('call wait_for_instructions again with id "worker-loop"');
   });
 
+  it("routes a worker's reply back to the sender without another reply request", async () => {
+    const hub = new InstructionHub();
+    const worker = hub.waitFor("worker-r", 30);
+    hub.send("worker-r", "report the branch", "t3-boss");
+    const task = await worker;
+    if (task.status !== "received") throw new Error(task.status);
+    expect(task.instruction).toContain('send_instruction(id: "t3-boss", instruction: <your result>, reply: true, from: "worker-r")');
+
+    const boss = hub.waitFor("t3-boss", 30);
+    hub.send("t3-boss", "main", "worker-r", { reply: true });
+    expect(await boss).toEqual({ status: "received", from: "worker-r", instruction: "main", sentAt: expect.any(String), reply: true });
+  });
+
+  it("asks anonymous senders for no reply", async () => {
+    const hub = new InstructionHub();
+    const worker = hub.waitFor("worker-anon", 30);
+    hub.send("worker-anon", "do it", "anonymous");
+    const task = await worker;
+    expect(task.status === "received" ? task.instruction : "").not.toContain("send your result back");
+  });
+
   it("marks the agent as thinking while it works and waiting again afterwards", async () => {
     const hub = new InstructionHub();
     const first = hub.waitFor("worker-t", 30);

@@ -5,7 +5,7 @@ UltraVibe exposes Codex app-server tools as an MCP server over Streamable HTTP. 
 - **Secret-URL mode** (default when `MCP_URL_TOKEN` is set): the secret is embedded in the MCP URL path (`/mcp/<token>`). No OAuth flow, no consent page — clients just paste the URL. Requests without the exact secret get a 404, so the endpoint is not discoverable.
 - **OAuth mode** (when only `MCP_AUTH_PASSWORD` is set): OAuth 2.1 authorization-code flow with PKCE, dynamic client registration, short-lived access tokens, refresh-token rotation, and a local consent screen. MCP access tokens are sent in the `Authorization: Bearer` header.
 
-If both variables are set, secret-URL mode wins.
+If both variables are set, the server serves both: OAuth at `/mcp` and the secret URL at `/mcp/<token>`. The launcher then prints the OAuth URL.
 
 ## Requirements
 
@@ -76,4 +76,6 @@ Two (or more) chats attached to the same server can coordinate:
 - `read_IDs()` - lists agents seen recently with their `state`: `waiting` (parked), `thinking` (working on a received instruction) or `idle`, plus `pendingInstructions`.
 - `send_instruction(id, instruction, from?, kill?)` - wakes a parked agent (`delivered: waiting`) or queues the text for its next wait (`delivered: queued`). `kill: true` stops the agent immediately: a parked wait returns `{status: 'killed'}`, queued instructions are dropped and the id is freed (`delivered: killed`).
 
-Example: chat A calls `wait_for_instructions('worker-a')`, chat B calls `read_IDs()` then `send_instruction('worker-a', 'inspect the phone photos')`. A keeps looping on the same id after each task; when chat B is done it calls `send_instruction('worker-a', kill: true)`. The wait is a parked Promise in the Node event loop - no thread and no polling. Keep `timeout_seconds` at or below ~50 so chat clients do not time the call out first. E2E check: `node scripts/messaging-selftest.mjs <base-url>`.
+Example: chat A calls `wait_for_instructions('worker-a')`, chat B calls `read_IDs()` then `send_instruction('worker-a', 'inspect the phone photos')`. A keeps looping on the same id after each task; when chat B is done it calls `send_instruction('worker-a', kill: true)`. To get results back, the sender passes its own id as `from` (e.g. `send_instruction('worker-a', 'what branch is checked out?', from: 't3-boss')`) and then calls `wait_for_instructions('t3-boss')`. The worker is told to answer with `send_instruction('t3-boss', <result>, reply: true)`, which arrives as `{status: 'received', reply: true}` and asks for no further reply. The wait is a parked Promise in the Node event loop - no thread and no polling.
+
+To control these agents from T3 Code, set `MCP_URL_TOKEN` (alongside `MCP_AUTH_PASSWORD` if Gemini uses OAuth) and add `http://127.0.0.1:<MCP_PORT>/mcp/<token>` as an MCP server in T3 Code. T3 agents then get `read_IDs`, `send_instruction` and `wait_for_instructions`. Keep `timeout_seconds` at or below ~50 so chat clients do not time the call out first. E2E check: `node scripts/messaging-selftest.mjs <base-url>`.

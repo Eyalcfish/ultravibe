@@ -114,7 +114,7 @@ export function createUtilityServer(): McpServer {
 
   server.registerTool("wait_for_instructions", {
     title: "Wait for an instruction from another agent",
-    description: "Park here until another chat sends you an instruction with send_instruction (or the timeout elapses). Use a stable id for yourself (e.g. 'worker-a'); a coordinating chat finds waiting agents with read_IDs. Returns JSON: {status:'received', instruction, from, next_action:'wait_for_instructions'} | {status:'timeout'} (call again to keep waiting) | {status:'aborted'} | {status:'killed'} (stop immediately, the coordinator freed your id). After finishing a received instruction, call wait_for_instructions again with the same id so the coordinator can keep sending work. If the client supplies a progress token, MCP progress notifications are emitted immediately and every 30s while parked; they do NOT end the call. Keep timeout_seconds at or below ~50 so chat clients do not time the call out first.",
+    description: "Park here until another chat sends you an instruction with send_instruction (or the timeout elapses). Use a stable id for yourself (e.g. 'worker-a'); a coordinating chat finds waiting agents with read_IDs. Returns JSON: {status:'received', instruction, from, next_action:'wait_for_instructions'} | {status:'received', instruction, from, reply:true} (a result sent back for an instruction you sent as 'from' = this id; carry on with your own task) | {status:'timeout'} (call again to keep waiting) | {status:'aborted'} | {status:'killed'} (stop immediately, the coordinator freed your id). After finishing a received instruction, call wait_for_instructions again with the same id so the coordinator can keep sending work. If the client supplies a progress token, MCP progress notifications are emitted immediately and every 30s while parked; they do NOT end the call. Keep timeout_seconds at or below ~50 so chat clients do not time the call out first.",
     inputSchema: { ...agentIdSchema, timeout_seconds: z.number().int().min(1).max(MAX_WAIT_SECONDS).optional().describe(`How long to wait before returning {status:'timeout'} (default ${DEFAULT_WAIT_SECONDS}s)`) },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }, (raw, extra) => {
@@ -153,23 +153,25 @@ export function createUtilityServer(): McpServer {
 
   server.registerTool("send_instruction", {
     title: "Send an instruction to another agent",
-    description: "Deliver an instruction to the agent with the given id. If that agent is parked in wait_for_instructions it wakes immediately (delivered:'waiting'); otherwise the instruction is queued and returned by its next wait (delivered:'queued'). Unless kill is true, the delivered instruction also tells the subagent to call wait_for_instructions again on the same id after finishing, and the id shows state 'thinking' while it works. With kill:true the subagent is stopped immediately (its parked wait returns {status:'killed'}), queued instructions are dropped and the id is freed (delivered:'killed').",
+    description: "Deliver an instruction to the agent with the given id. If that agent is parked in wait_for_instructions it wakes immediately (delivered:'waiting'); otherwise the instruction is queued and returned by its next wait (delivered:'queued'). Unless kill is true, the delivered instruction also tells the subagent to call wait_for_instructions again on the same id after finishing, and the id shows state 'thinking' while it works. With kill:true the subagent is stopped immediately (its parked wait returns {status:'killed'}), queued instructions are dropped and the id is freed (delivered:'killed'). To get results back, pass your own id as from and then wait_for_instructions on that id: the subagent is told to answer with reply:true. Use reply:true only to send a result back to the from id of an instruction you received.",
     inputSchema: {
       ...agentIdSchema,
       instruction: z.string().min(1).optional().describe("The instruction/request text to deliver (required unless kill is true)"),
       kill: z.boolean().optional().describe("true = stop the subagent immediately and free its id; false/omitted = normal instruction and the subagent re-waits on the same id afterwards"),
-      from: z.string().optional().describe("Optional label for the sending chat (defaults to 'anonymous')"),
+      reply: z.boolean().optional().describe("true = this is the result of an instruction you received, sent back to its from id; adds no reply/re-wait directive"),
+      from: z.string().optional().describe("Your own agent id. The subagent sends its result back to this id; wait_for_instructions on it to receive the reply. Defaults to 'anonymous' (no reply requested)"),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, (raw) => {
     const id = pickString(raw, ["id", "ID"]);
     const kill = raw.kill === true;
-    return runTool("send_instruction", { id, kill }, async () => {
+    const reply = raw.reply === true;
+    return runTool("send_instruction", { id, kill, reply }, async () => {
       if (!id) throw new Error("id parameter is required");
       const instruction = typeof raw.instruction === "string" ? raw.instruction : "";
       if (!kill && !instruction) throw new Error("instruction parameter is required unless kill is true");
       const from = typeof raw.from === "string" && raw.from ? raw.from : "anonymous";
-      return JSON.stringify(instructionHub.send(id, instruction, from, { kill }));
+      return JSON.stringify(instructionHub.send(id, instruction, from, { kill, reply }));
     });
   });
 

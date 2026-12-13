@@ -38,9 +38,9 @@ process.once("exit", (code) => logEvent("INFO", "bridge.exit", { code }));
 try {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("MCP_PORT must be a valid TCP port");
   // Secret-URL mode embeds the secret in the endpoint path itself, so clients
-  // (e.g. Gemini custom apps) just paste one URL with no OAuth dance.
-  const authMode = urlToken ? "url-token" : ownerPassword ? "oauth" : undefined;
-  if (!authMode) throw new Error("Set MCP_URL_TOKEN (secret-URL mode) or MCP_AUTH_PASSWORD (OAuth mode) before starting the MCP server");
+  // (e.g. Gemini custom apps) just paste one URL with no OAuth dance. With both
+  // set, both are served: OAuth at /mcp and the secret URL at /mcp/<token>.
+  if (!urlToken && !ownerPassword) throw new Error("Set MCP_URL_TOKEN (secret-URL mode) or MCP_AUTH_PASSWORD (OAuth mode) before starting the MCP server");
 
   logEvent("INFO", "bridge.start", {
     pid: process.pid,
@@ -61,8 +61,8 @@ try {
   // the proxy address instead of the real client IP.
   app.set("trust proxy", 1);
 
-  if (authMode === "url-token") {
-    const expectedToken = urlToken as string;
+  if (urlToken) {
+    const expectedToken = urlToken;
     const mcpHandler: express.RequestHandler = async (request, response) => {
       const token = (request.params as Record<string, string>).token ?? "";
       if (!constantTimeEquals(token, expectedToken)) {
@@ -87,8 +87,9 @@ try {
       }
     };
     app.all("/mcp/:token", mcpHandler);
-  } else {
-    const ownerPasswordForOAuth = ownerPassword as string;
+  }
+  if (ownerPassword) {
+    const ownerPasswordForOAuth = ownerPassword;
     const publicBaseUrl = new URL(process.env.MCP_PUBLIC_URL ?? `http://localhost:${port}`);
     if (publicBaseUrl.pathname !== "/" || publicBaseUrl.search || publicBaseUrl.hash || publicBaseUrl.username || publicBaseUrl.password) {
       throw new Error("MCP_PUBLIC_URL must be an origin URL without a path, query, credentials, or fragment");
@@ -210,10 +211,10 @@ try {
     });
   });
   logEvent("INFO", "bridge.ready", {
-    transport: authMode === "url-token" ? "streamable-http-url-token" : "streamable-http-oauth",
+    transport: "streamable-http",
     host,
     port,
-    endpoint: authMode === "url-token" ? "/mcp/<token>" : "/mcp",
+    endpoints: [...(urlToken ? ["/mcp/<token>"] : []), ...(ownerPassword ? ["/mcp"] : [])],
   });
 } catch (error) {
   logEvent("ERROR", "bridge.start_failed", errorDetails(error));

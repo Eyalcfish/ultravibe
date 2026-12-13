@@ -19,10 +19,11 @@ const MAX_QUEUED_PER_ID = 50;
 const MAX_INSTRUCTION_CHARS = 64_000;
 const MAX_TRACKED_IDS = 500;
 
-export type DeliveredInstruction = { from: string; instruction: string; sentAt: number };
+export type DeliveredInstruction = { from: string; instruction: string; sentAt: number; reply?: boolean };
 
 export type WaitOutcome =
   | { status: "received"; from: string; instruction: string; sentAt: string; next_action: "wait_for_instructions" }
+  | { status: "received"; from: string; instruction: string; sentAt: string; reply: true }
   | { status: "timeout"; seconds: number }
   | { status: "aborted" }
   | { status: "killed"; message: string };
@@ -40,7 +41,7 @@ export type AgentListing = {
   lastActivity: string;
 };
 
-export type SendOptions = { kill?: boolean };
+export type SendOptions = { kill?: boolean; reply?: boolean };
 
 export type SendOutcome = {
   delivered: "waiting" | "queued" | "killed";
@@ -139,7 +140,10 @@ export class InstructionHub {
     const slot = this.slot(id);
     // Tell the subagent to come back for more work on the same ID once it has
     // finished this instruction; the coordination keeps going until killed.
-    const text = continueDirective(instruction.slice(0, MAX_INSTRUCTION_CHARS), id);
+    // Replies carry no directive, or the two sides would ask each other to reply forever.
+    const reply = options.reply === true;
+    const trimmed = instruction.slice(0, MAX_INSTRUCTION_CHARS);
+    const text = reply ? trimmed : continueDirective(trimmed, id, from);
     const list = this.waiters.get(id);
     if (list && list.length > 0) {
       const waiter = list.shift()!;
@@ -147,13 +151,13 @@ export class InstructionHub {
       slot.thinkingSince = Date.now();
       slot.lastActivity = Date.now();
       logEvent("INFO", "instructions.deliver", { id, from, mode: "waiting" });
-      waiter.resolve(received({ from, instruction: text, sentAt: Date.now() }));
+      waiter.resolve(received({ from, instruction: text, sentAt: Date.now(), reply }));
       return { delivered: "waiting", queued: 0 };
     }
     if (slot.queue.length >= MAX_QUEUED_PER_ID) {
       throw new BridgeError("instruction_queue_full", `Agent "${id}" already has ${slot.queue.length} instructions queued; wait for it to consume them.`);
     }
-    slot.queue.push({ from, instruction: text, sentAt: Date.now() });
+    slot.queue.push({ from, instruction: text, sentAt: Date.now(), reply });
     logEvent("INFO", "instructions.deliver", { id, from, mode: "queued", queue: slot.queue.length });
     return { delivered: "queued", queued: slot.queue.length };
   }
@@ -205,19 +209,18 @@ export class InstructionHub {
 }
 
 function received(instruction: DeliveredInstruction): WaitOutcome {
-  return {
-    status: "received",
-    from: instruction.from,
-    instruction: instruction.instruction,
-    sentAt: new Date(instruction.sentAt).toISOString(),
-    next_action: "wait_for_instructions",
-  };
+  const base = { status: "received" as const, from: instruction.from, instruction: instruction.instruction, sentAt: new Date(instruction.sentAt).toISOString() };
+  return instruction.reply ? { ...base, reply: true } : { ...base, next_action: "wait_for_instructions" };
 }
 
-// Appended to every non-kill instruction so the subagent loops instead of
-// stopping: finish the task, then park on the same ID again.
-function continueDirective(instruction: string, id: string): string {
-  return `${instruction}\n\n---\n[UltraVibe] When this task is finished, call wait_for_instructions again with id "${id}" to receive your next instruction. Keep doing that until a kill instruction stops you.`;
+// Appended to every non-kill, non-reply instruction so the subagent loops
+// instead of stopping: finish the task, reply to a named sender, then park on
+// the same ID again.
+function continueDirective(instruction: string, id: string, from: string): string {
+  const replyStep = from === "anonymous"
+    ? ""
+    : ` first send your result back with send_instruction(id: ${JSON.stringify(from)}, instruction: <your result>, reply: true, from: ${JSON.stringify(id)}), then`;
+  return `${instruction}\n\n---\n[UltraVibe] When this task is finished,${replyStep} call wait_for_instructions again with id "${id}" to receive your next instruction. Keep doing that until a kill instruction stops you.`;
 }
 
 // One hub per server process: every MCP client connected to this server sees
